@@ -42,6 +42,11 @@
   .hint { color: var(--muted); font-size: 13px; text-align: center; margin: 0 0 22px; }
   kbd { font: 12px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; background: var(--card); }
 
+  .demo { border: 1px dashed var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 22px; }
+  .demo-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .demo-row span { width: 58px; color: var(--muted); font-size: 13px; }
+  .demo button { padding: 6px 12px; touch-action: auto; }
+  .demo button[aria-pressed="true"] { border-color: var(--accent); background: var(--bg); }
   #keybox { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
   #keybox form { display: flex; gap: 8px; margin-top: 8px; }
   #keybox input { flex: 1; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px;
@@ -73,6 +78,23 @@
   </div>
   <p class="hint">Mantén presionado BOOT, habla y suelta. También sirve la barra <kbd>espacio</kbd> o el botón del modelo.
     Arrastra el dispositivo para girarlo.</p>
+
+  <section class="demo" aria-label="Demo">
+    <h2>Demo: solo cambia este tamagochi virtual, no el real</h2>
+    <div class="demo-row">
+      <span>Vida</span>
+      <button data-demo="life-">−10%</button>
+      <button data-demo="life+">+10%</button>
+      <button data-demo="dead">Muerto</button>
+    </div>
+    <div class="demo-row">
+      <span>Versión</span>
+      <button data-demo="normal">Normal</button>
+      <button data-demo="golden">Golden</button>
+      <button data-demo="emo">Emo</button>
+      <button data-demo="zombie">Zombi</button>
+    </div>
+  </section>
 
   <section id="keybox" hidden>
     La web pide una clave para recibir audios. Escribe la misma que tiene el dispositivo; se guarda solo en este navegador.
@@ -619,6 +641,9 @@ function updateStatus() {
     : petAsleep() ? `Duerme hasta las ${WAKE_HOUR} am. Dormido no pierde vida.`
     : `Baja 5% por hora; le quedan ${left} despierto sin comer.`;
   $('revive').hidden = !pet.dead || pet.revivePending;
+  for (const b of document.querySelectorAll('[data-demo]')) {
+    if (['normal', 'golden', 'emo', 'zombie'].includes(b.dataset.demo)) b.setAttribute('aria-pressed', pet.form === b.dataset.demo);
+  }
   $('pwr').textContent = power ? 'Apagar (PWR)' : 'Encender (PWR)';
   $('boot').classList.toggle('down', pressed && power);
 }
@@ -722,15 +747,13 @@ function build3D() {
   sheen.position.set(0, SCREEN_Y, FRONT + 0.006);
   device.add(sheen);
 
-  // Arriba, dos círculos negros decorativos (no se presionan).
+  // Arriba, dos agujeros negros en la carcasa (no son botones).
   for (const x of [-0.62, 0.62]) {
-    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.03, 48), dark);
-    rim.rotation.x = Math.PI / 2;
-    rim.position.set(x, 1.12, FRONT + 0.005);
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.125, 0.07, 48), rubber);
-    cap.rotation.x = Math.PI / 2;
-    cap.position.set(x, 1.12, FRONT + 0.04);
-    device.add(rim, cap);
+    const edge = new THREE.Mesh(new THREE.RingGeometry(0.115, 0.14, 48), new THREE.MeshBasicMaterial({ color: 0xbdbab3 }));
+    edge.position.set(x, 1.12, FRONT + 0.002);  // borde en sombra, para que se lea como hueco
+    const hole = new THREE.Mesh(new THREE.CircleGeometry(0.12, 48), new THREE.MeshBasicMaterial({ color: 0x050506 }));
+    hole.position.set(x, 1.12, FRONT + 0.003);
+    device.add(edge, hole);
   }
 
   // Los botones son las piezas de los costados: PWR (izquierda) y BOOT (derecha, para hablar).
@@ -912,6 +935,21 @@ tick();
 window.addEventListener('pagehide', petSave);
 
 // Para pruebas desde la consola del navegador, como la consola serie de la placa.
+// Botones de demo: cambian la vida o la versión de este tamagochi virtual para ver cómo se ve.
+function demo(action) {
+  const step = LIFE_MAX_MS / 10;
+  if (action === 'life+') { pet.dead = false; pet.lifeMs = Math.min(LIFE_MAX_MS, pet.lifeMs + step); }
+  else if (action === 'life-') pet.lifeMs = Math.max(pet.dead ? 0 : 1000, pet.lifeMs - step); // no mata: para eso está "Muerto"
+  else if (action === 'dead') { pet.lifeMs = 0; pet.dead = true; }
+  else pet.form = action;
+  if (state === ST.FED || state === ST.FAIL) setState(ST.IDLE);
+  wasDead = pet.dead;
+  lastLife = shownLife = petLife();
+  log('demo', `vida ${petLife()}/1000${pet.dead ? ' (muerto)' : ''}, versión ${pet.form}`);
+  petSave();
+}
+for (const b of document.querySelectorAll('[data-demo]')) b.addEventListener('click', () => demo(b.dataset.demo));
+
 // debug: 'k' a segundos de morir; 'n' como nuevo; 'e' cierra el día ahora; '0'..'9' fijan la vida en 5%, 15%... 95%.
 function petDebug(cmd) {
   if (cmd === 'e') endOfDay();
