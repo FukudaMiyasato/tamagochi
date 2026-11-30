@@ -49,7 +49,7 @@ static int64_t awake_ms_between(time_t from, time_t to)
     int64_t awake = 0;
     for (time_t t = from; t < to; t += 60) {
         if (!asleep_at(t)) {
-            awake += 60 * 1000;
+            awake += (to - t < 60 ? to - t : 60) * 1000;  // el último tramo puede ser menor a un minuto
         }
     }
     return awake;
