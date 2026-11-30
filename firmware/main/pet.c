@@ -1,5 +1,6 @@
 #include "pet.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <time.h>
 
@@ -16,7 +17,10 @@ static const char *TAG = "pet";
 
 static int64_t s_life_ms = LIFE_MAX_MS;
 static bool s_dead;
-static bool s_zombie;              // ya revivió alguna vez: usa los otros sprites
+static pet_form_t s_form;          // aspecto: normal, zombi, golden o emo
+static uint8_t s_days_high;        // días seguidos que terminó con más de DAY_HIGH
+static uint8_t s_days_low;         // días seguidos que terminó con menos de DAY_LOW
+static int32_t s_eval_day;         // último día evaluado (0 = ninguno)
 static bool s_death_unreported;    // murió y la web todavía no lo sabe
 static int64_t s_last_ms;
 static int64_t s_last_save_ms;
@@ -61,7 +65,10 @@ static void save(void)
     nvs_set_u8(h, "ver", SAVE_VERSION);
     nvs_set_i32(h, "life_s", (int32_t)(s_life_ms / 1000));
     nvs_set_u8(h, "dead", s_dead);
-    nvs_set_u8(h, "zombie", s_zombie);
+    nvs_set_u8(h, "form", s_form);
+    nvs_set_u8(h, "hi", s_days_high);
+    nvs_set_u8(h, "lo", s_days_low);
+    nvs_set_i32(h, "evday", s_eval_day);
     nvs_set_u8(h, "unrep", s_death_unreported);
     // Sin hora real no se sabrá cuánto estuvo apagado: mejor no descontar nada
     // que descontar de más con una hora vieja.
@@ -77,6 +84,51 @@ static void die(void)
     s_dead = true;
     s_death_unreported = true;  // queda guardado: se avisa a la web cuando haya conexión
     ESP_LOGW(TAG, "murió de hambre");
+}
+
+// Cierre del día: con 3 días seguidos terminando arriba de DAY_HIGH se vuelve
+// golden; con 3 seguidos debajo de DAY_LOW, emo. Solo cambia desde el aspecto
+// normal: una vez golden, emo o zombi, estas reglas ya no aplican.
+static void end_of_day(void)
+{
+    int life = pet_life();
+    s_days_high = life > DAY_HIGH ? s_days_high + 1 : 0;
+    s_days_low = (s_dead || life < DAY_LOW) ? s_days_low + 1 : 0;
+    ESP_LOGI(TAG, "fin del día con vida %d: racha alta %d, racha baja %d", life, s_days_high, s_days_low);
+    if (s_form == FORM_NORMAL && s_days_high >= DAYS_TO_CHANGE) {
+        s_form = FORM_GOLDEN;
+        ESP_LOGI(TAG, "se volvió golden");
+    } else if (s_form == FORM_NORMAL && s_days_low >= DAYS_TO_CHANGE) {
+        s_form = FORM_EMO;
+        ESP_LOGI(TAG, "se volvió emo");
+    }
+}
+
+// El día termina cuando se duerme. Toda la noche (hasta que despierta) cuenta
+// como el cierre de ese día, por si la placa estaba apagada justo a esa hora.
+static void check_end_of_day(void)
+{
+    time_t now = time(NULL);
+    if (!asleep_at(now)) {
+        return;
+    }
+    struct tm tm;
+    time_t shifted = now - WAKE_HOUR * 3600;  // la madrugada pertenece al día anterior
+    localtime_r(&shifted, &tm);
+    int32_t day = (tm.tm_year + 1900) * 1000 + tm.tm_yday;
+    if (day == s_eval_day) {
+        return;
+    }
+    // Si se saltó algún día (placa apagada toda una noche), la racha se corta.
+    struct tm prev_tm;
+    time_t prev = shifted - 24 * 3600;
+    localtime_r(&prev, &prev_tm);
+    if (s_eval_day != (prev_tm.tm_year + 1900) * 1000 + prev_tm.tm_yday) {
+        s_days_high = s_days_low = 0;
+    }
+    s_eval_day = day;
+    end_of_day();
+    save();
 }
 
 void pet_init(void)
@@ -96,9 +148,14 @@ void pet_init(void)
         if (nvs_get_u8(h, "dead", &flag) == ESP_OK) {
             s_dead = flag;
         }
-        if (nvs_get_u8(h, "zombie", &flag) == ESP_OK) {
-            s_zombie = flag;
+        if (nvs_get_u8(h, "form", &flag) == ESP_OK && flag <= FORM_EMO) {
+            s_form = flag;
+        } else if (nvs_get_u8(h, "zombie", &flag) == ESP_OK && flag) {
+            s_form = FORM_ZOMBIE;  // guardado por la versión anterior
         }
+        nvs_get_u8(h, "hi", &s_days_high);
+        nvs_get_u8(h, "lo", &s_days_low);
+        nvs_get_i32(h, "evday", &s_eval_day);
         if (nvs_get_u8(h, "unrep", &flag) == ESP_OK) {
             s_death_unreported = flag;
         }
@@ -112,7 +169,8 @@ void pet_init(void)
         s_offline_applied = true;  // primer arranque: no hay nada que descontar
     }
     s_last_ms = s_last_save_ms = now_ms();
-    ESP_LOGI(TAG, "vida %d/1000%s%s", pet_life(), s_dead ? " (muerto)" : "", s_zombie ? " (revivido)" : "");
+    ESP_LOGI(TAG, "vida %d/1000%s, forma %d, racha alta %d, racha baja %d", pet_life(), s_dead ? " (muerto)" : "", s_form,
+             s_days_high, s_days_low);
 }
 
 void pet_tick(void)
@@ -137,6 +195,10 @@ void pet_tick(void)
         save();
     }
 
+    if (s_offline_applied) {
+        check_end_of_day();
+    }
+
     if (!s_dead && !pet_is_asleep()) {
         s_life_ms -= dt;
         if (s_life_ms <= 0) {
@@ -151,7 +213,7 @@ void pet_tick(void)
 
 int pet_life(void) { return (int)(s_life_ms * 1000 / LIFE_MAX_MS); }
 bool pet_is_dead(void) { return s_dead; }
-bool pet_is_zombie(void) { return s_zombie; }
+pet_form_t pet_form(void) { return s_form; }
 bool pet_is_asleep(void) { return asleep_at(time(NULL)); }
 bool pet_death_unreported(void) { return s_death_unreported; }
 
@@ -182,22 +244,29 @@ void pet_revive(void)
         return;
     }
     s_dead = false;
-    s_zombie = true;
+    s_form = FORM_ZOMBIE;  // definitivo, aunque antes fuera golden o emo
     s_death_unreported = false;
     s_life_ms = (int64_t)REVIVE_LIFE * LIFE_MAX_MS / 1000;
     ESP_LOGI(TAG, "revive con vida %d/1000", pet_life());
     save();
 }
 
-void pet_debug(bool dying)
+void pet_debug(char cmd)
 {
-    s_dead = false;
-    s_death_unreported = false;
-    if (dying) {
+    if (cmd == 'e') {
+        end_of_day();
+    } else if (cmd >= '0' && cmd <= '9') {
+        s_dead = false;
+        s_life_ms = LIFE_MAX_MS * ((cmd - '0') * 10 + 5) / 100;
+    } else if (cmd == 'k') {
+        s_dead = false;
         s_life_ms = 3000;
-    } else {
-        s_zombie = false;
+    } else if (cmd == 'n') {
+        s_dead = false;
+        s_form = FORM_NORMAL;
+        s_days_high = s_days_low = 0;
         s_life_ms = LIFE_MAX_MS;
     }
+    s_death_unreported = false;
     save();
 }

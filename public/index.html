@@ -116,17 +116,18 @@ const loadSprites = (prefix) => Array.from({ length: 15 }, (_, i) => {
   img.src = `/sprites/${prefix}${String(i).padStart(2, '0')}.png`;
   return img;
 });
-const spriteSets = { normal: loadSprites(''), zombie: loadSprites('z') }; // zombie: después de revivir
+// Un juego de sprites por aspecto: zombie al revivir; golden o emo según cómo termine sus días.
+const spriteSets = { normal: loadSprites(''), zombie: loadSprites('z'), golden: loadSprites('g'), emo: loadSprites('e') };
 
 const canvas = document.getElementById('pet');
 const ctx = canvas.getContext('2d');
 const CX = 120, CY = 120, SPR_X = 36, SPR_Y = 40;
 
-function drawPet({ life, sprite, zombie = false, bounce = 0, sway = 0, dots = -1, ringDim = false }) {
+function drawPet({ life, sprite, form = 'normal', bounce = 0, sway = 0, dots = -1, ringDim = false }) {
   ctx.fillStyle = '#0b1020';
   ctx.fillRect(0, 0, 240, 240);
 
-  const img = spriteSets[zombie ? 'zombie' : 'normal'][sprite];
+  const img = (spriteSets[form] || spriteSets.normal)[sprite];
   if (img.complete && img.naturalWidth) ctx.drawImage(img, SPR_X + sway, SPR_Y + bounce);
 
   // Aro de vida: lleno desde arriba, en sentido horario.
@@ -179,7 +180,7 @@ function petNow(now) {
   const r = pet.rules;
   const lost = pet.dead ? 0 : (awakeMs(Date.parse(pet.life_at), now, r) / 3600000) * r.drain_per_hour;
   const life = pet.dead ? 0 : Math.max(0, pet.life - lost);
-  return { life, dead: pet.dead || life <= 0, asleep: asleepAt(now, r), zombie: pet.zombie, revivePending: pet.revive_pending };
+  return { life, dead: pet.dead || life <= 0, asleep: asleepAt(now, r), form: pet.form, revivePending: pet.revive_pending };
 }
 
 let audios = [];
@@ -211,7 +212,7 @@ function tickPet() {
   }
   const { life, dead } = p;
   const digesting = audios.some((a) => a.status === 'transcribing');
-  const scene = { life, zombie: p.zombie, ringDim: !dead && life < 100 && Math.floor(now / 400) % 2 };
+  const scene = { life, form: p.form, ringDim: !dead && life < 100 && Math.floor(now / 400) % 2 };
 
   if (digesting) {
     // Pensando: se balancea de lado a lado y los puntos saltan en ola.

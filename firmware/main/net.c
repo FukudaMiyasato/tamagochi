@@ -16,7 +16,8 @@
 #include "pet.h"
 
 // Opcional: main/secrets.h con WIFI_SSID y WIFI_PASSWORD (si existen, mandan
-// sobre el Wi-Fi que la placa tenga guardado) y API_KEY (la clave que la web
+// sobre el Wi-Fi que la placa tenga guardado; WIFI_SSID_2 y WIFI_SSID_3 son
+// redes de respaldo) y API_KEY (la clave que la web
 // exige para aceptar audios).
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -25,6 +26,37 @@
 static const char *TAG = "net";
 static volatile bool s_connected;
 static int s_last_reason;
+
+// Redes de secrets.h, en orden de preferencia. Si una no aparece o rechaza la
+// conexión, se prueba la siguiente y así en ronda.
+typedef struct {
+    const char *ssid, *password;
+} wifi_net_t;
+static const wifi_net_t NETS[] = {
+#ifdef WIFI_SSID
+    { WIFI_SSID, WIFI_PASSWORD },
+#endif
+#ifdef WIFI_SSID_2
+    { WIFI_SSID_2, WIFI_PASSWORD_2 },
+#endif
+#ifdef WIFI_SSID_3
+    { WIFI_SSID_3, WIFI_PASSWORD_3 },
+#endif
+    { NULL, NULL },
+};
+#define NET_COUNT ((int)(sizeof(NETS) / sizeof(NETS[0])) - 1)
+#define TRIES_PER_NET 2
+static int s_net;    // red que se está usando
+static int s_fails;  // intentos fallidos seguidos con esa red
+
+static void use_net(int i)
+{
+    wifi_config_t cfg = { 0 };
+    strlcpy((char *)cfg.sta.ssid, NETS[i].ssid, sizeof(cfg.sta.ssid));
+    strlcpy((char *)cfg.sta.password, NETS[i].password, sizeof(cfg.sta.password));
+    esp_wifi_set_config(WIFI_IF_STA, &cfg);
+    s_net = i;
+}
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -37,10 +69,16 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         }
         s_last_reason = d->reason;
         s_connected = false;
+        if (NET_COUNT > 1 && ++s_fails >= TRIES_PER_NET) {
+            s_fails = 0;
+            use_net((s_net + 1) % NET_COUNT);
+            ESP_LOGI(TAG, "probando la red %d de %d", s_net + 1, NET_COUNT);
+        }
         esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         s_connected = true;
-        ESP_LOGI(TAG, "Wi-Fi conectado");
+        s_fails = 0;
+        ESP_LOGI(TAG, "Wi-Fi conectado (red %d de %d)", s_net + 1, NET_COUNT > 0 ? NET_COUNT : 1);
     }
 }
 
@@ -77,8 +115,8 @@ void net_start(void)
     wifi_config_t cfg = { 0 };
     const char *source;
 #ifdef WIFI_SSID
-    strlcpy((char *)cfg.sta.ssid, WIFI_SSID, sizeof(cfg.sta.ssid));
-    strlcpy((char *)cfg.sta.password, WIFI_PASSWORD, sizeof(cfg.sta.password));
+    strlcpy((char *)cfg.sta.ssid, NETS[0].ssid, sizeof(cfg.sta.ssid));
+    strlcpy((char *)cfg.sta.password, NETS[0].password, sizeof(cfg.sta.password));
     source = "secrets.h";
 #else
     source = "NVS del firmware original";
@@ -154,7 +192,8 @@ feed_result_t net_send_audio(const esp_partition_t *part, size_t pcm_bytes)
     snprintf(life, sizeof(life), "%d", pet_life());
     esp_http_client_set_header(http, "X-Pet-Life", life);
     esp_http_client_set_header(http, "X-Pet-Dead", pet_is_dead() ? "1" : "0");
-    esp_http_client_set_header(http, "X-Pet-Zombie", pet_is_zombie() ? "1" : "0");
+    static const char *const FORMS[] = { "normal", "zombie", "golden", "emo" };
+    esp_http_client_set_header(http, "X-Pet-Form", FORMS[pet_form()]);
 #ifdef API_KEY
     esp_http_client_set_header(http, "Authorization", "Bearer " API_KEY);
 #endif
@@ -205,9 +244,10 @@ bool net_report_state(void)
     if (!s_connected) {
         return false;
     }
-    char json[80];
-    int len = snprintf(json, sizeof(json), "{\"life\":%d,\"dead\":%s,\"zombie\":%s}", pet_life(),
-                       pet_is_dead() ? "true" : "false", pet_is_zombie() ? "true" : "false");
+    static const char *const FORMS[] = { "normal", "zombie", "golden", "emo" };
+    char json[96];
+    int len = snprintf(json, sizeof(json), "{\"life\":%d,\"dead\":%s,\"form\":\"%s\"}", pet_life(),
+                       pet_is_dead() ? "true" : "false", FORMS[pet_form()]);
 
     esp_http_client_config_t cfg = {
         .url = PET_STATE_URL,

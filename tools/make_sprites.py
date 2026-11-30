@@ -1,10 +1,10 @@
 """Convierte las hojas de la mascota (5x3 expresiones cada una) en:
-  - firmware/main/sprites.bin : 30 sprites RGB565 ya mezclados con el fondo de la pantalla
-                                (15 normales y luego 15 de la mascota revivida)
+  - firmware/main/sprites.bin : 60 sprites RGB565 ya mezclados con el fondo de la pantalla
+                                (15 por forma, en este orden: normal, zombi, golden, emo)
   - public/sprites/NN.png     : los normales con transparencia, para la web
-  - public/sprites/zNN.png    : los de la mascota revivida
+  - public/sprites/zNN.png, gNN.png, eNN.png : zombi, golden y emo
 
-Hojas: assets/mascota.webp (normal) y assets/mascota-zombi.webp (revivida).
+Hojas en assets/: mascota.webp, mascota-zombi.webp, mascota-golden.webp y mascota-emo.webp.
 
 Cada sprite queda con el cuerpo en la misma posición, para que al cambiar de
 expresión la mascota no salte; los adornos (estrellas, zzz, corazones) van
@@ -38,13 +38,28 @@ def convert(sheet_name, prefix):
     # La imagen ya trae fondo transparente: lo sólido es lo que tiene opacidad.
     solid = ndimage.binary_opening(alpha > 60, iterations=1)
 
+    # La hoja es una cuadrícula de 5x3. A veces el adorno de una mascota toca a
+    # la vecina (las estrellas del mareo con el vaso de arriba): se corta por la
+    # fila o columna más vacía cerca de cada división, para que no se fusionen.
+    sheet_h, sheet_w = solid.shape
+    for axis, cells, size in ((1, 3, sheet_h), (0, 5, sheet_w)):
+        fill = solid.sum(axis=axis)
+        for k in range(1, cells):
+            mid, span = k * size // cells, size // (cells * 5)
+            cut = mid - span + int(np.argmin(fill[mid - span:mid + span]))
+            if axis == 1:
+                solid[cut - 1:cut + 2, :] = False
+            else:
+                solid[:, cut - 1:cut + 2] = False
+
     # Piezas sueltas: las 15 más grandes son los cuerpos; cada adorno se asigna al
     # cuerpo más cercano.
     parts, n = ndimage.label(solid)
     sizes = ndimage.sum(solid, parts, range(1, n + 1))
     boxes = ndimage.find_objects(parts)
     order = np.argsort(sizes)[::-1]
-    bodies = sorted(order[:COUNT] + 1, key=lambda l: (round(boxes[l - 1][0].start / 200), boxes[l - 1][1].start))
+    row_of = lambda l: (boxes[l - 1][0].start + boxes[l - 1][0].stop) * 3 // (2 * sheet_h)
+    bodies = sorted(order[:COUNT] + 1, key=lambda l: (row_of(l), boxes[l - 1][1].start))
     assert len(bodies) == COUNT
 
     def box_distance(a, b):
@@ -101,5 +116,7 @@ def convert(sheet_name, prefix):
 
 convert("mascota.webp", "")         # normal
 convert("mascota-zombi.webp", "z")  # después de revivir
+convert("mascota-golden.webp", "g") # tres días seguidos terminando con más de 90% de vida
+convert("mascota-emo.webp", "e")    # tres días seguidos terminando con menos de 10%
 (ROOT / "firmware" / "main" / "sprites.bin").write_bytes(out)
-print(f"{2 * COUNT} sprites de {W}x{H}, {len(out)} bytes")
+print(f"{4 * COUNT} sprites de {W}x{H}, {len(out)} bytes")

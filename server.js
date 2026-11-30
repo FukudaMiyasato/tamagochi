@@ -189,7 +189,7 @@ const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 // API abierta: sin autenticación y con CORS para cualquier origen.
 app.use('/api', (req, res, next) => {
   res.set('Access-Control-Allow-Origin', '*');
-  res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Pet-Life, X-Pet-Dead, X-Pet-Zombie');
+  res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Pet-Life, X-Pet-Dead, X-Pet-Form');
   res.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
@@ -211,8 +211,8 @@ function requireKey(req, res, next) {
 }
 
 // ---------- Estado de la mascota ----------
-// El dispositivo es quien manda: informa su vida, si murió y si ya revivió
-// alguna vez. La web solo guarda eso y la marca de "revivir" que pone el botón.
+// El dispositivo es quien manda: informa su vida, si murió y su aspecto
+// (normal, zombie, golden o emo). La web solo guarda eso y la marca de "revivir" que pone el botón.
 const PET_RULES = {
   drain_per_hour: 50,   // milésimas de vida por hora despierto (5%)
   gain_per_message: 50, // milésimas por mensaje entendido (5%)
@@ -221,13 +221,17 @@ const PET_RULES = {
   wake_hour: 7,         // ...y despierta a las 7 am; dormido no pierde vida
   utc_offset_hours: -5, // hora de Perú
 };
-const PET_DEFAULT = { known: false, life: 1000, life_at: null, dead: false, died_at: null, revive_pending: false, zombie: false };
-const getPet = async () => ({ ...PET_DEFAULT, ...(await getStore().getValue('pet')) });
+const PET_FORMS = ['normal', 'zombie', 'golden', 'emo']; // aspecto de la mascota
+const PET_DEFAULT = { known: false, life: 1000, life_at: null, dead: false, died_at: null, revive_pending: false, form: 'normal' };
+const getPet = async () => {
+  const { zombie, ...saved } = (await getStore().getValue('pet')) || {};
+  return { ...PET_DEFAULT, ...(zombie ? { form: 'zombie' } : {}), ...saved }; // `zombie`: formato anterior
+};
 const savePet = (pet) => getStore().setValue('pet', pet);
 const publicPet = (pet) => ({ ...pet, rules: PET_RULES, now: new Date().toISOString() });
 
 /** Aplica al estado guardado lo que informa el dispositivo. */
-function applyReport(pet, { life, dead, zombie }) {
+function applyReport(pet, { life, dead, form }) {
   const now = new Date().toISOString();
   const isDead = Boolean(dead);
   return {
@@ -237,7 +241,7 @@ function applyReport(pet, { life, dead, zombie }) {
     life_at: now,
     died_at: isDead ? (pet.dead && pet.died_at) || now : null,
     dead: isDead,
-    zombie: Boolean(zombie),
+    form: PET_FORMS.includes(form) ? form : pet.form || 'normal',
     revive_pending: isDead ? pet.revive_pending : false, // vivo: ya no hay nada que revivir
   };
 }
@@ -295,11 +299,11 @@ app.post(
       let pet = applyReport(await getPet(), {
         life: req.headers['x-pet-life'],
         dead: req.headers['x-pet-dead'] === '1',
-        zombie: req.headers['x-pet-zombie'] === '1',
+        form: req.headers['x-pet-form'],
       });
       row.revive = pet.dead && pet.revive_pending && row.status === 'done' && row.words > 0;
       if (row.revive) {
-        pet = { ...pet, dead: false, died_at: null, revive_pending: false, zombie: true, life: PET_RULES.revive_life };
+        pet = { ...pet, dead: false, died_at: null, revive_pending: false, form: 'zombie', life: PET_RULES.revive_life };
       }
       await savePet(pet);
     }

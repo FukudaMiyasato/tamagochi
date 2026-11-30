@@ -53,5 +53,10 @@
 #define SLEEP_HOUR         19
 #define WAKE_HOUR          7
 #define TIMEZONE           "<-05>5"
+// Al cerrar el día (cuando se duerme): 3 días seguidos con más de 90% lo vuelven
+// golden; 3 seguidos con menos de 10%, emo. Solo si sigue con el aspecto normal.
+#define DAY_HIGH           900
+#define DAY_LOW            100
+#define DAYS_TO_CHANGE     3
 // Cada cuánto informa su estado a la web aunque no pase nada.
 #define REPORT_EVERY_MS    (15 * 60 * 1000)

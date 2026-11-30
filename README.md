@@ -72,7 +72,7 @@ Formatos: mp3, m4a, mp4, wav, webm, ogg, flac, aac. Máximo 25 MB en local y 4 M
 
 ## Tamagochi virtual
 
-En `/tamagochi` hay un modelo 3D del dispositivo que funciona igual que el físico: mantén presionado BOOT (o la barra espaciadora), habla y suelta; graba con el micrófono del navegador y envía el audio a la misma API. Tiene la misma pantalla, sonidos, luz y reglas de vida (incluido dormir, morir y revivir con su propio botón Revivir), y PWR lo apaga y enciende. Su vida es propia (se guarda en el navegador), no la del dispositivo físico. Si la API pide clave, la página la solicita y la guarda solo en ese navegador.
+En `/tamagochi` hay un modelo 3D del dispositivo que funciona igual que el físico: mantén presionado BOOT (o la barra espaciadora), habla y suelta; graba con el micrófono del navegador y envía el audio a la misma API. Tiene la misma pantalla, sonidos, luz y reglas de vida (incluido dormir, morir, revivir con su propio botón Revivir y volverse golden o emo), y PWR lo apaga y enciende. Su vida es propia (se guarda en el navegador), no la del dispositivo físico. Si la API pide clave, la página la solicita y la guarda solo en ese navegador.
 
 ## Almacenamiento
 
@@ -103,11 +103,12 @@ Placa: Spotpear Toy AI Core C3 1.28 (ESP32-C3, pantalla GC9A01 de 240x240, códe
 - De 7 pm a 7 am (hora de Perú) duerme y no pierde vida. Necesita Wi-Fi para saber la hora; sin hora, no duerme.
 - Si la vida llega a cero, muere y queda muerto: los mensajes ya no lo alimentan.
 - Al morir avisa a la web (`POST /api/pet/state`). Si en ese momento no hay conexión, el aviso queda guardado en la placa y se reintenta cada 30 segundos hasta que la web lo confirme, aunque la placa se reinicie.
-- Para revivirlo: en el home aparece el botón **Revivir**; queda marcado y, cuando el dispositivo envía el siguiente mensaje, revive con 50% de vida. Desde entonces usa el segundo juego de sprites (`assets/mascota-zombi.webp`).
+- Para revivirlo: en el home aparece el botón **Revivir**; queda marcado y, cuando el dispositivo envía el siguiente mensaje, revive con 50% de vida. Desde entonces es zombi (`assets/mascota-zombi.webp`), y eso ya no cambia.
+- Al cerrar el día (cuando se duerme): si termina 3 días seguidos con más de 90% de vida se vuelve **golden**; si termina 3 días seguidos con menos de 10%, **emo**. Solo cambia desde el aspecto normal: una vez golden o emo, lo único que puede pasarle es volverse zombi al revivir.
 - La vida se guarda en la placa: si la apagas, al volver descuenta las horas despierto que estuvo apagada.
-- El Wi-Fi se toma del que ya tenía guardado el firmware original. Si no hay, crea `firmware/main/secrets.h` con `#define WIFI_SSID "..."` y `#define WIFI_PASSWORD "..."`.
+- El Wi-Fi se toma del que ya tenía guardado el firmware original. Si no hay, crea `firmware/main/secrets.h` con `#define WIFI_SSID "..."` y `#define WIFI_PASSWORD "..."`. Para una red de respaldo, agrega `WIFI_SSID_2` y `WIFI_PASSWORD_2` (y hasta una tercera con `_3`): si una red no aparece tras dos intentos, prueba la siguiente.
 
-- **Mascota:** las 15 expresiones salen de `assets/mascota.webp` (normal) y `assets/mascota-zombi.webp` (revivida). Para cambiarlas, reemplaza esas imágenes (misma disposición de 5x3) y ejecuta `python tools/make_sprites.py`, que regenera los sprites de la placa y de la web.
+- **Mascota:** hay cuatro aspectos de 15 expresiones cada uno, en `assets/`: `mascota.webp` (normal), `mascota-zombi.webp`, `mascota-golden.webp` y `mascota-emo.webp`. Para cambiarlas, reemplaza esas imágenes (misma disposición de 5x3) y ejecuta `python tools/make_sprites.py`, que regenera los sprites de la placa y de la web.
 - **Sonidos:** melodías cortas por el parlante al encender, comer, fallar, tener hambre, morir y revivir. Volumen en `SOUND_VOLUME` (0 lo silencia).
 - **Luz:** el LED de la placa respira en verde, amarillo o rojo según la vida; rojo fijo al grabar, azul al enviar, rosa al comer y naranja si falla. Brillo en `LED_BRIGHTNESS`.
 

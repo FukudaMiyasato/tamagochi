@@ -101,6 +101,8 @@ const LIFE_MAX_MS = 20 * 60 * 60 * 1000;   // baja 5% por cada hora despierto
 const GAIN_PER_MESSAGE = 50;               // cada mensaje entregado da 5% (en milésimas)
 const REVIVE_LIFE = 500;                   // vida con la que vuelve al revivir
 const SLEEP_HOUR = 19, WAKE_HOUR = 7, UTC_OFFSET_HOURS = -5; // duerme de 7 pm a 7 am, hora de Perú
+// Al cerrar el día: 3 días seguidos con más de 90% lo vuelven golden; 3 con menos de 10%, emo.
+const DAY_HIGH = 900, DAY_LOW = 100, DAYS_TO_CHANGE = 3;
 const SCENE_BARS = 9, BAR_MAX_H = 22;
 
 const $ = (id) => document.getElementById(id);
@@ -112,7 +114,9 @@ function log(tag, msg) {
 }
 
 // ---------- Vida (pet.c): se guarda en el navegador y sigue bajando con la página cerrada ----------
-const pet = { lifeMs: LIFE_MAX_MS, dead: false, zombie: false, revivePending: false, last: Date.now(), savedAt: 0 };
+// form: 'normal', 'zombie' (revivió), 'golden' o 'emo' (según cómo termina sus días).
+const pet = { lifeMs: LIFE_MAX_MS, dead: false, form: 'normal', daysHigh: 0, daysLow: 0, evalDay: '',
+              revivePending: false, last: Date.now(), savedAt: 0 };
 const asleepAt = (ms) => {
   const h = new Date(ms + UTC_OFFSET_HOURS * 3600000).getUTCHours();
   return h >= SLEEP_HOUR || h < WAKE_HOUR;
@@ -127,15 +131,17 @@ function awakeMs(from, to) {
 }
 function petSave() {
   localStorage.setItem('tama-sim2', JSON.stringify({
-    lifeMs: pet.lifeMs, dead: pet.dead, zombie: pet.zombie, revivePending: pet.revivePending, epoch: Date.now() }));
+    lifeMs: pet.lifeMs, dead: pet.dead, form: pet.form, daysHigh: pet.daysHigh, daysLow: pet.daysLow, evalDay: pet.evalDay,
+    revivePending: pet.revivePending, epoch: Date.now() }));
   pet.savedAt = Date.now();
 }
 function petInit() {
   try {
     const saved = JSON.parse(localStorage.getItem('tama-sim2'));
     if (saved && Number.isFinite(saved.lifeMs)) {
-      Object.assign(pet, { lifeMs: saved.lifeMs, dead: Boolean(saved.dead), zombie: Boolean(saved.zombie),
-                           revivePending: Boolean(saved.revivePending) });
+      Object.assign(pet, { lifeMs: saved.lifeMs, dead: Boolean(saved.dead), revivePending: Boolean(saved.revivePending),
+                           form: saved.form || (saved.zombie ? 'zombie' : 'normal'),
+                           daysHigh: saved.daysHigh || 0, daysLow: saved.daysLow || 0, evalDay: saved.evalDay || '' });
       const gap = Date.now() - saved.epoch;
       if (gap > 0 && !pet.dead) {
         const lost = awakeMs(saved.epoch, Date.now());
@@ -147,12 +153,33 @@ function petInit() {
   } catch { /* sin datos guardados: empieza con la vida llena */ }
   pet.last = Date.now();
   petSave();
-  log('pet', `vida ${petLife()}/1000${pet.dead ? ' (muerto)' : ''}${pet.zombie ? ' (revivido)' : ''}`);
+  log('pet', `vida ${petLife()}/1000${pet.dead ? ' (muerto)' : ''}, forma ${pet.form}, racha alta ${pet.daysHigh}, racha baja ${pet.daysLow}`);
+}
+// Cierre del día: solo cambia desde el aspecto normal; una vez golden, emo o zombie, ya no.
+function endOfDay() {
+  const life = petLife();
+  pet.daysHigh = life > DAY_HIGH ? pet.daysHigh + 1 : 0;
+  pet.daysLow = pet.dead || life < DAY_LOW ? pet.daysLow + 1 : 0;
+  log('pet', `fin del día con vida ${life}: racha alta ${pet.daysHigh}, racha baja ${pet.daysLow}`);
+  if (pet.form === 'normal' && pet.daysHigh >= DAYS_TO_CHANGE) { pet.form = 'golden'; log('pet', 'se volvió golden'); }
+  else if (pet.form === 'normal' && pet.daysLow >= DAYS_TO_CHANGE) { pet.form = 'emo'; log('pet', 'se volvió emo'); }
+}
+// El día termina cuando se duerme; toda la noche cuenta como el cierre de ese día.
+function checkEndOfDay(now) {
+  if (!asleepAt(now)) return;
+  const dayOf = (ms) => new Date(ms + (UTC_OFFSET_HOURS - WAKE_HOUR) * 3600000).toISOString().slice(0, 10);
+  const day = dayOf(now);
+  if (day === pet.evalDay) return;
+  if (pet.evalDay !== dayOf(now - 86400000)) pet.daysHigh = pet.daysLow = 0; // se saltó un día: se corta la racha
+  pet.evalDay = day;
+  endOfDay();
+  petSave();
 }
 function petDie() { pet.lifeMs = 0; pet.dead = true; log('pet', 'murió de hambre'); }
 function petTick() {
   const t = Date.now(), dt = t - pet.last;
   pet.last = t;
+  checkEndOfDay(t);
   if (!pet.dead && !asleepAt(t)) {
     pet.lifeMs -= dt;
     if (pet.lifeMs <= 0) { petDie(); petSave(); }
@@ -167,7 +194,7 @@ function petFeed(gain) {
   petSave();
 }
 function petRevive() {
-  Object.assign(pet, { dead: false, zombie: true, revivePending: false, lifeMs: (REVIVE_LIFE * LIFE_MAX_MS) / 1000 });
+  Object.assign(pet, { dead: false, form: 'zombie', revivePending: false, lifeMs: (REVIVE_LIFE * LIFE_MAX_MS) / 1000 });
   log('pet', `revive con vida ${petLife()}/1000`);
   petSave();
 }
@@ -346,8 +373,8 @@ const loadSprites = (prefix) => Array.from({ length: 15 }, (_, i) => {
   img.src = `/sprites/${prefix}${String(i).padStart(2, '0')}.png`;
   return img;
 });
-const spriteSets = [loadSprites(''), loadSprites('z')]; // el segundo: después de revivir
-const spriteOf = (s) => spriteSets[s.zombie ? 1 : 0][s.sprite];
+const spriteSets = { normal: loadSprites(''), zombie: loadSprites('z'), golden: loadSprites('g'), emo: loadSprites('e') };
+const spriteOf = (s) => (spriteSets[s.form] || spriteSets.normal)[s.sprite];
 const lcd = document.createElement('canvas');
 lcd.width = lcd.height = 240;
 const g = lcd.getContext('2d');
@@ -426,7 +453,7 @@ function idleSprite(life, t) {
 
 function buildScene() {
   const t = Date.now();
-  const s = { life: shownLife, sprite: SPR.smile, zombie: pet.zombie, bounce: 0, sway: 0, dots: -1, bars: new Array(SCENE_BARS).fill(0),
+  const s = { life: shownLife, sprite: SPR.smile, form: pet.form, bounce: 0, sway: 0, dots: -1, bars: new Array(SCENE_BARS).fill(0),
               offline: !navigator.onLine, ringDim: !pet.dead && shownLife < 100 && Math.floor(t / 400) % 2 === 1 };
   switch (state) {
     case ST.LISTEN:
@@ -883,7 +910,18 @@ tick();
 window.addEventListener('pagehide', petSave);
 
 // Para pruebas desde la consola del navegador, como la consola serie de la placa.
-window.tama = { press: setPressed, power: togglePower, status: () => ({ state, life: petLife(), dead: pet.dead, power, led }) };
+// debug: 'k' a segundos de morir; 'n' como nuevo; 'e' cierra el día ahora; '0'..'9' fijan la vida en 5%, 15%... 95%.
+function petDebug(cmd) {
+  if (cmd === 'e') endOfDay();
+  else if (/^[0-9]$/.test(cmd)) { pet.dead = false; pet.lifeMs = (LIFE_MAX_MS * (Number(cmd) * 10 + 5)) / 100; }
+  else if (cmd === 'k') { pet.dead = false; pet.lifeMs = 3000; }
+  else if (cmd === 'n') Object.assign(pet, { dead: false, form: 'normal', daysHigh: 0, daysLow: 0, lifeMs: LIFE_MAX_MS });
+  wasDead = pet.dead;
+  lastLife = shownLife = petLife();
+  petSave();
+}
+window.tama = { press: setPressed, power: togglePower, debug: petDebug,
+                status: () => ({ state, life: petLife(), dead: pet.dead, form: pet.form, power, led }) };
 </script>
 </body>
 </html>

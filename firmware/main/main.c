@@ -169,9 +169,7 @@ static void build_scene(scene_t *s, int shown_life)
         }
         break;
     }
-    if (pet_is_zombie()) {
-        s->sprite += SPR_COUNT;  // segundo juego de sprites
-    }
+    s->sprite += SPR_COUNT * pet_form();  // cada aspecto tiene su juego de sprites
 }
 
 // Luz de la placa según lo que está pasando.
@@ -253,18 +251,29 @@ void app_main(void)
     for (;;) {
         pet_tick();
 
+        // Si cambió de aspecto (golden, emo), la web se entera enseguida.
+        static int last_form = -1;
+        if (last_form != (int)pet_form()) {
+            if (last_form >= 0) {
+                request_sync();
+            }
+            last_form = pet_form();
+        }
+
         // Consola serie, para pruebas: 'r' simula mantener el botón 3 s; 's' imprime
-        // el estado; 'k' lo deja a segundos de morir; 'n' lo deja como nuevo.
+        // el estado; 'k', 'n', 'e' y los dígitos cambian la mascota (ver pet_debug).
         int ch = fgetc(stdin);
         if (ch == 'r') {
             test_ticks = 3000 / 30;
-        } else if (ch == 'k' || ch == 'n') {
-            pet_debug(ch == 'k');
+        } else if (ch == 'k' || ch == 'n' || ch == 'e' || (ch >= '0' && ch <= '9')) {
+            pet_debug((char)ch);
+            was_dead = pet_is_dead();
+            last_life = pet_life();
             shown_life = pet_life();
             request_sync();
         } else if (ch == 's') {
-            ESP_LOGI(TAG, "estado=%d vida=%d muerto=%d revivido=%d dormido=%d pendiente=%d wifi=%d heap=%u", s_state, pet_life(),
-                     pet_is_dead(), pet_is_zombie(), pet_is_asleep(), pet_death_unreported(), net_connected(),
+            ESP_LOGI(TAG, "estado=%d vida=%d muerto=%d forma=%d dormido=%d pendiente=%d wifi=%d heap=%u", s_state, pet_life(),
+                     pet_is_dead(), pet_form(), pet_is_asleep(), pet_death_unreported(), net_connected(),
                      (unsigned)esp_get_free_heap_size());
         }
         if (test_ticks > 0) {
