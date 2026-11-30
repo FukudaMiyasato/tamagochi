@@ -67,6 +67,10 @@ Respuesta:
 
 Formatos: mp3, m4a, mp4, wav, webm, ogg, flac, aac. Máximo 25 MB en local y 4 MB en Vercel.
 
+## Tamagochi virtual
+
+En `/tamagochi` hay un modelo 3D del dispositivo que funciona igual que el físico: mantén presionado BOOT (o la barra espaciadora), habla y suelta; graba con el micrófono del navegador y envía el audio a la misma API. Tiene la misma pantalla, sonidos, luz y reglas de vida, y PWR lo apaga y enciende. Su vida es propia (se guarda en el navegador), no la del dispositivo físico. Si la API pide clave, la página la solicita y la guarda solo en ese navegador.
+
 ## Almacenamiento
 
 Solo se guardan los registros (texto, sentimiento, categoría y fecha); el audio se descarta después de transcribirlo.

@@ -1,0 +1,852 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tamagochi · simulador</title>
+<style>
+  :root {
+    --bg: #f6f4ef; --card: #fff; --ink: #1d1c1a; --muted: #77736b; --line: #e6e2d9;
+    --accent: #2f6f5e; --bad: #a3302a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161614; --card: #1f1f1c; --ink: #ecebe6; --muted: #98948a; --line: #2e2d29;
+            --accent: #7fc4ae; --bad: #ee8279; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 24px 20px 80px; }
+  nav { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+  nav a { color: var(--accent); }
+  h1 { font-size: 18px; margin: 0; letter-spacing: -0.01em; }
+
+  #stage { position: relative; height: 480px; margin: 8px 0 4px; touch-action: none; cursor: grab; }
+  #stage.dragging { cursor: grabbing; }
+  #stage.over-button { cursor: pointer; }
+  #stage canvas { display: block; width: 100%; height: 100%; }
+  #no3d { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); text-align: center; }
+
+  .status { text-align: center; }
+  .life { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+  .note { color: var(--muted); min-height: 1.5em; }
+
+  .controls { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin: 18px 0 8px; }
+  button { font: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+           padding: 10px 16px; border-radius: 9px; user-select: none; -webkit-user-select: none; touch-action: none; }
+  button:hover { border-color: var(--accent); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #boot.down { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+  .hint { color: var(--muted); font-size: 13px; text-align: center; margin: 0 0 22px; }
+  kbd { font: 12px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; background: var(--card); }
+
+  #keybox { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+  #keybox form { display: flex; gap: 8px; margin-top: 8px; }
+  #keybox input { flex: 1; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px;
+                  background: var(--bg); color: var(--ink); min-width: 0; }
+
+  h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: var(--muted); }
+  #log { background: #0b1020; color: #cbd5e1; border-radius: 10px; padding: 12px 14px; margin: 0; height: 190px; overflow: auto;
+         font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <nav>
+    <h1>Tamagochi virtual</h1>
+    <a href="/">Ver mensajes</a>
+  </nav>
+
+  <div id="stage" aria-label="Dispositivo en 3D. Arrástralo para girarlo."></div>
+
+  <div class="status" aria-live="polite">
+    <div class="life" id="life"></div>
+    <div class="note" id="note"></div>
+  </div>
+
+  <div class="controls">
+    <button id="boot">Mantén para hablar (BOOT)</button>
+    <button id="pwr">Apagar (PWR)</button>
+  </div>
+  <p class="hint">Mantén presionado BOOT, habla y suelta. También sirve la barra <kbd>espacio</kbd> o el botón del modelo.
+    Arrastra el dispositivo para girarlo.</p>
+
+  <section id="keybox" hidden>
+    La web pide una clave para recibir audios. Escribe la misma que tiene el dispositivo; se guarda solo en este navegador.
+    <form id="keyform">
+      <input id="key" type="password" autocomplete="off" aria-label="Clave para subir audios" required>
+      <button>Guardar</button>
+    </form>
+  </section>
+
+  <h2>Consola del dispositivo</h2>
+  <pre id="log" aria-live="off"></pre>
+</main>
+
+<script type="module">
+// Simulador del tamagochi: las mismas reglas, pantalla, sonidos y luz que el
+// firmware (firmware/main/main.c), con el micrófono y el parlante del navegador.
+import * as THREE from '/vendor/three/three.module.js';
+
+// ---------- Configuración (igual que firmware/main/config.h) ----------
+const API_URL = '/api/audios?filename=comida.wav';
+const SAMPLE_RATE = 16000;
+const REC_MAX_S = 30, REC_MIN_S = 0.6;
+const VOICE_RATIO = 2.5, VOICE_MIN_MS = 300, VOICE_FLOOR = 150;
+const SOUND_VOLUME = 60;
+const LIFE_MAX_MS = 60 * 60 * 1000;
+const GAIN_PER_WORD = 100, GAIN_PER_SECOND = 30;
+const SCENE_BARS = 9, BAR_MAX_H = 22;
+
+const $ = (id) => document.getElementById(id);
+const logEl = $('log');
+function log(tag, msg) {
+  const t = new Date().toLocaleTimeString('es', { hour12: false });
+  logEl.textContent += `${t} ${tag}: ${msg}\n`;
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+// ---------- Vida (pet.c): se guarda en el navegador y sigue bajando con la página cerrada ----------
+const pet = { lifeMs: LIFE_MAX_MS, dead: false, last: Date.now(), savedAt: 0 };
+function petSave() {
+  localStorage.setItem('tama-sim', JSON.stringify({ lifeMs: pet.lifeMs, dead: pet.dead, epoch: Date.now() }));
+  pet.savedAt = Date.now();
+}
+function petInit() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('tama-sim'));
+    if (saved && Number.isFinite(saved.lifeMs)) {
+      pet.lifeMs = saved.lifeMs;
+      pet.dead = Boolean(saved.dead);
+      const gap = Date.now() - saved.epoch;
+      if (gap > 0 && !pet.dead) {
+        log('pet', `estuvo apagado ${Math.round(gap / 1000)} s`);
+        pet.lifeMs -= gap;
+        if (pet.lifeMs <= 0) petDie();
+      }
+    }
+  } catch { /* sin datos guardados: empieza con la vida llena */ }
+  pet.last = Date.now();
+  petSave();
+  log('pet', `vida ${petLife()}/1000${pet.dead ? ' (muerto)' : ''}`);
+}
+function petDie() { pet.lifeMs = 0; pet.dead = true; log('pet', 'murió de hambre'); }
+function petTick() {
+  const t = Date.now(), dt = t - pet.last;
+  pet.last = t;
+  if (!pet.dead) {
+    pet.lifeMs -= dt;
+    if (pet.lifeMs <= 0) { petDie(); petSave(); }
+  }
+  if (t - pet.savedAt > 5000) petSave();
+}
+const petLife = () => Math.floor((pet.lifeMs * 1000) / LIFE_MAX_MS);
+function petFeed(gain) {
+  if (gain <= 0) return;
+  if (pet.dead) { log('pet', 'revive'); pet.dead = false; pet.lifeMs = 0; }
+  pet.lifeMs = Math.min(LIFE_MAX_MS, pet.lifeMs + (gain * LIFE_MAX_MS) / 1000);
+  log('pet', `comió +${gain}, vida ${petLife()}/1000`);
+  petSave();
+}
+
+// ---------- Sonidos (audio.c): notas de onda cuadrada con caída suave ----------
+const SOUNDS = {
+  hello: [[523, 90], [659, 90], [784, 140]],
+  fed: [[659, 80], [784, 80], [1047, 80], [1319, 200]],
+  noVoice: [[330, 90], [0, 60], [330, 90]],
+  fail: [[262, 150], [196, 300]],
+  hungry: [[880, 70], [660, 70], [880, 70], [660, 140]],
+  dead: [[523, 200], [494, 200], [466, 200], [440, 200], [349, 600]],
+  revive: [[392, 100], [523, 100], [659, 100], [784, 100], [1047, 250]],
+};
+let actx = null;
+let soundEnd = 0;
+const voices = new Set();
+function audioCtx() {
+  actx ??= new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === 'suspended') actx.resume();
+  return actx;
+}
+function play(name) {
+  if (!power || rec.active || SOUND_VOLUME === 0) return;
+  const ctx = audioCtx();
+  if (ctx.state !== 'running') return; // el navegador no deja sonar hasta el primer clic
+  let at = Math.max(ctx.currentTime + 0.03, soundEnd);
+  const vol = (SOUND_VOLUME / 100) * 0.35;
+  for (const [hz, ms] of SOUNDS[name]) {
+    const end = at + ms / 1000;
+    if (hz) {
+      const osc = ctx.createOscillator(), gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.value = hz;
+      gain.gain.setValueAtTime(vol, at);
+      gain.gain.linearRampToValueAtTime(vol * (3000 / 7000), end);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(at);
+      osc.stop(end);
+      voices.add(osc);
+      osc.onended = () => voices.delete(osc);
+    }
+    at = end;
+  }
+  soundEnd = at + 0.06;
+}
+function silence() {
+  for (const osc of voices) { try { osc.stop(); } catch { /* ya terminó */ } }
+  voices.clear();
+  soundEnd = 0;
+}
+
+// ---------- Micrófono: graba mientras se mantiene el botón ----------
+const rec = { active: false, level: 0, chunks: [], blocks: [], frames: 0, rate: 48000, stream: null, node: null, src: null, error: null };
+
+function audioStart() {
+  silence();
+  Object.assign(rec, { active: true, level: 0, chunks: [], blocks: [], frames: 0, error: null });
+  if (!navigator.mediaDevices?.getUserMedia) {
+    rec.error = 'este navegador no da acceso al micrófono';
+    rec.active = false;
+    return;
+  }
+  const ctx = audioCtx();
+  navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } }).then((stream) => {
+    if (!rec.active) { stream.getTracks().forEach((t) => t.stop()); return; } // ya soltó el botón
+    rec.stream = stream;
+    rec.rate = ctx.sampleRate;
+    rec.src = ctx.createMediaStreamSource(stream);
+    rec.node = ctx.createScriptProcessor(2048, 1, 1);
+    rec.node.onaudioprocess = (e) => {
+      if (!rec.active) return;
+      const data = new Float32Array(e.inputBuffer.getChannelData(0));
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) sum += Math.abs(data[i]);
+      const level = (sum / data.length) * 32768;
+      rec.level = level;
+      rec.chunks.push(data);
+      rec.blocks.push(level);
+      rec.frames += data.length;
+      if (rec.frames / rec.rate >= REC_MAX_S) rec.active = false; // tope de 30 segundos
+    };
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    rec.src.connect(rec.node).connect(mute).connect(ctx.destination);
+  }).catch((err) => {
+    rec.error = err.name === 'NotAllowedError' ? 'no hay permiso para usar el micrófono' : `micrófono no disponible (${err.name})`;
+    rec.active = false;
+  });
+}
+
+// Termina la grabación. Devuelve el audio a 16 kHz, 16 bits, mono, y los ms con voz.
+function audioStop() {
+  rec.active = false;
+  rec.level = 0;
+  rec.node?.disconnect();
+  rec.src?.disconnect();
+  rec.stream?.getTracks().forEach((t) => t.stop());
+  rec.node = rec.src = rec.stream = null;
+
+  const input = new Float32Array(rec.frames);
+  let off = 0;
+  for (const c of rec.chunks) { input.set(c, off); off += c.length; }
+  const ratio = rec.rate / SAMPLE_RATE;
+  const pcm = new Int16Array(Math.floor(input.length / ratio));
+  for (let i = 0; i < pcm.length; i++) {
+    const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    for (let j = a; j < b; j++) sum += input[j];
+    pcm[i] = Math.max(-32768, Math.min(32767, Math.round((sum / (b - a)) * 32767)));
+  }
+
+  // Voz: bloques bastante más fuertes que el bloque más silencioso de la grabación.
+  const quiet = rec.blocks.length ? Math.min(...rec.blocks) : 0;
+  const blockMs = (2048 / rec.rate) * 1000;
+  const voicedMs = rec.blocks.filter((l) => l > Math.max(quiet * VOICE_RATIO, VOICE_FLOOR)).length * blockMs;
+  rec.chunks = [];
+  return { pcm, voicedMs };
+}
+
+function wavFile(pcm) {
+  const buf = new ArrayBuffer(44 + pcm.length * 2);
+  const v = new DataView(buf);
+  const str = (o, s) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); str(8, 'WAVEfmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, SAMPLE_RATE, true); v.setUint32(28, SAMPLE_RATE * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, pcm.length * 2, true);
+  new Int16Array(buf, 44).set(pcm);
+  return buf;
+}
+
+// ---------- Envío a la API (net.c) ----------
+async function sendAudio(pcm) {
+  const result = { delivered: false, transcribed: false, words: 0 };
+  try {
+    const headers = { 'Content-Type': 'audio/wav' };
+    const key = localStorage.getItem('tama-key');
+    if (key) headers.Authorization = `Bearer ${key}`;
+    const res = await fetch(API_URL, { method: 'POST', headers, body: wavFile(pcm) });
+    const body = await res.json().catch(() => ({}));
+    log('net', `respuesta ${res.status}`);
+    if (res.status === 401) {
+      localStorage.removeItem('tama-key');
+      $('keybox').hidden = false;
+      log('net', 'la web pide una clave: escríbela arriba y vuelve a intentar');
+    }
+    result.delivered = res.ok;
+    result.transcribed = body.status === 'done';
+    result.words = body.words || 0;
+    if (result.transcribed) {
+      log('net', `texto: "${body.text || ''}"`);
+      if (body.sentiment) log('net', `sentimiento ${body.sentiment}, tema ${body.category}`);
+    } else if (res.ok) {
+      log('net', `no se pudo transcribir: ${body.error || 'error desconocido'}`);
+    }
+  } catch (err) {
+    log('net', `no se pudo enviar (${err.message})`);
+  }
+  return result;
+}
+$('keyform').onsubmit = (e) => {
+  e.preventDefault();
+  localStorage.setItem('tama-key', $('key').value.trim());
+  $('key').value = '';
+  $('keybox').hidden = true;
+  log('net', 'clave guardada en este navegador');
+};
+
+// ---------- Pantalla (render.c): mascota, aro de vida, barras y puntos ----------
+const SPR = { smile: 0, joy: 1, sparkle: 2, wink: 3, cool: 4, cry: 5, angry: 6, surprised: 7,
+              confused: 8, love: 9, sleep: 10, hungry: 11, sick: 12, dizzy: 13, dead: 14 };
+const sprites = Array.from({ length: 15 }, (_, i) => {
+  const img = new Image();
+  img.src = `/sprites/${String(i).padStart(2, '0')}.png`;
+  return img;
+});
+const lcd = document.createElement('canvas');
+lcd.width = lcd.height = 240;
+const g = lcd.getContext('2d');
+const CX = 120, CY = 120, SPR_X = 36, SPR_Y = 40;
+
+function drawScreen(s) {
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, 240, 240);
+  if (!s) return; // apagado
+  g.save();
+  g.beginPath();
+  g.arc(CX, CY, 117, 0, Math.PI * 2);
+  g.clip();
+  g.fillStyle = '#0b1020';
+  g.fillRect(0, 0, 240, 240);
+
+  const img = sprites[s.sprite];
+  if (img.complete && img.naturalWidth) g.drawImage(img, SPR_X + s.sway, SPR_Y + s.bounce);
+
+  const ring = (from, to, color) => {
+    g.beginPath();
+    g.arc(CX, CY, 110, from, to);
+    g.lineWidth = 14;
+    g.strokeStyle = color;
+    g.stroke();
+  };
+  const top = -Math.PI / 2;
+  ring(0, Math.PI * 2, '#1f2937');
+  if (s.life > 0) {
+    const color = s.ringDim ? '#7f1d1d' : s.life > 500 ? '#4ade80' : s.life > 200 ? '#facc15' : '#ef4444';
+    ring(top, top + (s.life >= 1000 ? 1.001 : s.life / 1000) * Math.PI * 2, color);
+  }
+
+  if (s.bars.some(Boolean)) {
+    g.fillStyle = '#f87171';
+    const x0 = CX - (SCENE_BARS * 8 - 4) / 2;
+    s.bars.forEach((h, i) => {
+      const half = Math.floor((h + 1) / 2);
+      g.fillRect(x0 + i * 8, 203 - half, 4, half * 2 + 1);
+    });
+  } else if (s.dots >= 0) {
+    for (let i = 0; i < 3; i++) {
+      g.beginPath();
+      g.arc(CX - 20 + i * 20, i === s.dots ? 198 : 204, 5, 0, Math.PI * 2);
+      g.fillStyle = i === s.dots ? '#f9fafb' : '#374151';
+      g.fill();
+    }
+  } else if (s.offline) {
+    g.fillStyle = '#fb923c'; // "!" naranja: sin conexión
+    g.fillRect(CX - 2, 194, 5, 12);
+    g.fillRect(CX - 2, 209, 5, 5);
+  }
+  g.restore();
+}
+
+// ---------- Programa principal (main.c) ----------
+const ST = { IDLE: 0, LISTEN: 1, SEND: 2, FED: 3, FAIL: 4 };
+let power = true;
+let state = ST.IDLE, stateSince = Date.now();
+let pressed = false, wasPressed = false;
+let sendResult = null, recSeconds = 0;
+let failNoVoice = false;
+let bars = new Array(SCENE_BARS).fill(0), barAt = 0, barPeak = 0;
+let wasDead = false, lastLife = 0, shownLife = 0;
+let led = [0, 0, 0];
+let lastSceneSig = '';
+const setState = (st) => { state = st; stateSince = Date.now(); };
+
+function idleSprite(life, t) {
+  if (life < 100) return SPR.sick;
+  if (life < 300) return SPR.cry;
+  if (life < 600) return SPR.hungry;
+  if (life >= 900) return t % 6000 < 600 ? SPR.sparkle : SPR.cool;
+  return t % 6000 < 500 ? SPR.wink : SPR.smile;
+}
+
+function buildScene() {
+  const t = Date.now();
+  const s = { life: shownLife, sprite: SPR.smile, bounce: 0, sway: 0, dots: -1, bars: new Array(SCENE_BARS).fill(0),
+              offline: !navigator.onLine, ringDim: !pet.dead && shownLife < 100 && Math.floor(t / 400) % 2 === 1 };
+  switch (state) {
+    case ST.LISTEN:
+      s.bars = [...bars];
+      s.sprite = SPR.surprised;
+      s.bounce = -Math.floor(bars[SCENE_BARS - 1] / 4);
+      break;
+    case ST.SEND:
+      s.sprite = SPR.confused;
+      s.sway = [0, 2, 4, 5, 4, 2, 0, -2, -4, -5, -4, -2][Math.floor(t / 100) % 12];
+      s.dots = Math.floor(t / 220) % 3;
+      break;
+    case ST.FED:
+      s.sprite = t - stateSince < 1500 ? SPR.love : SPR.joy;
+      s.bounce = Math.floor(t / 200) % 2 ? -4 : 0;
+      break;
+    case ST.FAIL:
+      s.sprite = failNoVoice ? SPR.angry : SPR.dizzy;
+      break;
+    default:
+      if (pet.dead) {
+        s.sprite = SPR.dead;
+      } else {
+        s.sprite = idleSprite(shownLife, t);
+        s.bounce = Math.floor(t / (shownLife < 300 ? 900 : 500)) % 2 ? 3 : 0;
+      }
+  }
+  return s;
+}
+
+function updateLed(life) {
+  const t = Date.now();
+  const wave = t % 2000;
+  const breath = 90 + ((wave < 1000 ? wave : 2000 - wave) * 165) / 1000;
+  switch (state) {
+    case ST.LISTEN: return [80 + (Math.min(rec.level * 3, 12000) * 175) / 12000, 0, 0];
+    case ST.SEND: return [0, 0, Math.floor(t / 150) % 2 ? 255 : 80];
+    case ST.FED: return [255, 60, 140];
+    case ST.FAIL: return [255, 90, 0];
+  }
+  if (pet.dead) return [0, 0, 0];
+  if (life < 100) return [Math.floor(t / 400) % 2 ? 255 : 0, 0, 0];
+  if (life < 300) return [breath, 0, 0];
+  if (life < 600) return [breath, (breath * 2) / 3, 0];
+  return [0, breath, 0];
+}
+
+function gainFor(r, seconds) {
+  if (!r.delivered) return 0;
+  return Math.min(1000, r.transcribed ? r.words * GAIN_PER_WORD : Math.floor(seconds) * GAIN_PER_SECOND);
+}
+
+function tick() {
+  petTick();
+  if (!power) {
+    led = [0, 0, 0];
+    if (lastSceneSig !== 'off') { drawScreen(null); lastSceneSig = 'off'; screenChanged(); }
+    wasPressed = pressed;
+    updateStatus();
+    return;
+  }
+  const now = Date.now();
+
+  switch (state) {
+    case ST.IDLE:
+      if (pressed && !wasPressed) {
+        audioStart();
+        setState(ST.LISTEN);
+        log('tama', 'escuchando');
+      }
+      break;
+    case ST.LISTEN:
+      if (!pressed || !rec.active) {
+        const error = rec.error;
+        const { pcm, voicedMs } = audioStop();
+        recSeconds = pcm.length / SAMPLE_RATE;
+        if (error) {
+          log('tama', error);
+          setState(ST.IDLE);
+        } else if (recSeconds < REC_MIN_S) {
+          log('tama', `grabó ${recSeconds.toFixed(1)} s: muy corto, se descarta`);
+          setState(ST.IDLE);
+        } else if (voicedMs < VOICE_MIN_MS) {
+          log('tama', `grabó ${recSeconds.toFixed(1)} s; no se oyó voz: no se envía`);
+          failNoVoice = true;
+          play('noVoice');
+          setState(ST.FAIL);
+        } else {
+          log('tama', `grabó ${recSeconds.toFixed(1)} s (${Math.round(voicedMs)} ms de voz); enviando`);
+          sendResult = null;
+          sendAudio(pcm).then((r) => { sendResult = r; });
+          setState(ST.SEND);
+        }
+      }
+      break;
+    case ST.SEND:
+      if (sendResult) {
+        const gain = gainFor(sendResult, recSeconds);
+        log('tama', `entregado=${+sendResult.delivered} transcrito=${+sendResult.transcribed} palabras=${sendResult.words} -> +${gain}`);
+        const revived = gain > 0 && pet.dead;
+        petFeed(gain);
+        failNoVoice = false;
+        play(gain <= 0 ? 'fail' : revived ? 'revive' : 'fed');
+        wasDead = pet.dead;
+        lastLife = petLife();
+        sendResult = null;
+        setState(gain > 0 ? ST.FED : ST.FAIL);
+      }
+      break;
+    default:
+      if (now - stateSince > 3000) setState(ST.IDLE);
+  }
+  wasPressed = pressed;
+
+  // Historial de volumen para las barras: un valor nuevo cada ~90 ms.
+  if (state === ST.LISTEN) {
+    barPeak = Math.max(barPeak, rec.level * 3); // el micrófono de la placa tiene más ganancia
+    if (now - barAt >= 90) {
+      barAt = now;
+      bars.shift();
+      bars.push(Math.min(BAR_MAX_H, 3 + Math.floor((barPeak * (BAR_MAX_H - 3)) / 9000)));
+      barPeak = 0;
+    }
+  } else {
+    bars.fill(0);
+  }
+
+  const life = petLife();
+  if (state === ST.IDLE) {
+    if (pet.dead && !wasDead) play('dead');
+    else if (!pet.dead && ((lastLife >= 300 && life < 300) || (lastLife >= 100 && life < 100))) play('hungry');
+    wasDead = pet.dead;
+    lastLife = life;
+  }
+  led = updateLed(shownLife);
+  shownLife = shownLife < life ? shownLife + Math.min(25, life - shownLife) : life; // el aro sube de a poco
+
+  const scene = buildScene();
+  const sig = JSON.stringify(scene) + sprites[scene.sprite].complete;
+  if (sig !== lastSceneSig) { drawScreen(scene); lastSceneSig = sig; screenChanged(); }
+  updateStatus();
+}
+
+function updateStatus() {
+  const life = petLife();
+  const mins = Math.ceil((life / 1000) * 60);
+  $('life').textContent = !power ? 'Apagado' : pet.dead ? 'Murió de hambre' : `${Math.ceil(life / 10)}% de vida`;
+  $('note').textContent = !power ? 'Mientras está apagado, la vida sigue bajando.'
+    : state === ST.LISTEN ? (rec.stream ? 'Escuchando… suelta para enviar.' : 'Esperando el permiso del micrófono…')
+    : state === ST.SEND ? 'Enviando el audio…'
+    : state === ST.FED ? '¡Comió!'
+    : state === ST.FAIL ? (failNoVoice ? 'No oyó ninguna voz.' : 'No se pudo alimentar.')
+    : pet.dead ? 'Envíale un audio para revivirlo.'
+    : `Le ${mins === 1 ? 'queda 1 minuto' : `quedan ${mins} minutos`} sin comer.`;
+  $('pwr').textContent = power ? 'Apagar (PWR)' : 'Encender (PWR)';
+  $('boot').classList.toggle('down', pressed && power);
+}
+
+function setPressed(down) {
+  if (down) audioCtx(); // el primer gesto habilita el sonido
+  pressed = down;
+}
+function togglePower() {
+  audioCtx();
+  power = !power;
+  if (power) {
+    log('tama', 'encendido');
+    wasDead = pet.dead;
+    lastLife = shownLife = petLife();
+    setState(ST.IDLE);
+    setTimeout(() => play('hello'), 50);
+  } else {
+    if (rec.active || state === ST.LISTEN) audioStop();
+    silence();
+    pressed = false;
+    setState(ST.IDLE);
+    log('tama', 'apagado');
+  }
+}
+
+// ---------- Modelo 3D del dispositivo ----------
+const stage = $('stage');
+let screenChanged = () => {};
+let bootMesh = null, pwrMesh = null;
+
+function build3D() {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  stage.append(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 50);
+  camera.position.set(0, 0.08, 7.3);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8478, 1.5));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+  sun.position.set(-2.5, 3.5, 5);
+  scene.add(sun);
+
+  const device = new THREE.Group();
+  scene.add(device);
+
+  // Medidas del modelo (unidades arbitrarias): cuerpo vertical con esquinas muy redondas.
+  const W = 2.0, H = 3.1, FRONT = 0.25;
+  const SCREEN_Y = 0.42, SCREEN_R = 0.66;
+
+  const roundedRect = (w, h, r) => {
+    const x = -w / 2, y = -h / 2, sh = new THREE.Shape();
+    sh.moveTo(x + r, y);
+    sh.lineTo(x + w - r, y); sh.absarc(x + w - r, y + r, r, -Math.PI / 2, 0);
+    sh.lineTo(x + w, y + h - r); sh.absarc(x + w - r, y + h - r, r, 0, Math.PI / 2);
+    sh.lineTo(x + r, y + h); sh.absarc(x + r, y + h - r, r, Math.PI / 2, Math.PI);
+    sh.lineTo(x, y + r); sh.absarc(x + r, y + r, r, Math.PI, Math.PI * 1.5);
+    return sh;
+  };
+  // Pieza extruida con cantos redondeados, apoyada con su cara frontal en z = front.
+  const slab = (w, h, r, depth, bevel, front, material) => {
+    const geo = new THREE.ExtrudeGeometry(roundedRect(w - bevel * 2, h - bevel * 2, r - bevel), {
+      depth: depth - bevel * 2, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 8, curveSegments: 32 });
+    geo.translate(0, 0, front - depth + bevel);
+    return new THREE.Mesh(geo, material);
+  };
+
+  // Carcasa blanca.
+  const shellMat = new THREE.MeshStandardMaterial({ color: 0xf4f3f0, roughness: 0.42 });
+  const shell = slab(W, H, 0.74, FRONT * 2, 0.1, FRONT, shellMat);
+  device.add(shell);
+
+  const dark = new THREE.MeshStandardMaterial({ color: 0x0c0c0e, roughness: 0.25, metalness: 0.2 });
+  const rubber = new THREE.MeshStandardMaterial({ color: 0x1b1b1e, roughness: 0.7 });
+
+  // Pantalla redonda: muestra el mismo dibujo que la placa, bajo un vidrio con brillo.
+  const bezel = new THREE.Mesh(new THREE.CircleGeometry(SCREEN_R + 0.035, 96), dark);
+  bezel.position.set(0, SCREEN_Y, FRONT + 0.002);
+  device.add(bezel);
+  const tex = new THREE.CanvasTexture(lcd);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const screen = new THREE.Mesh(new THREE.CircleGeometry(SCREEN_R, 96), new THREE.MeshBasicMaterial({ map: tex }));
+  screen.position.set(0, SCREEN_Y, FRONT + 0.004);
+  device.add(screen);
+  screenChanged = () => { tex.needsUpdate = true; };
+
+  const sheenCanvas = document.createElement('canvas');
+  sheenCanvas.width = sheenCanvas.height = 256;
+  const sx = sheenCanvas.getContext('2d');
+  const sheenGrad = sx.createRadialGradient(80, 60, 0, 80, 60, 190);
+  sheenGrad.addColorStop(0, 'rgba(255,255,255,0.22)');
+  sheenGrad.addColorStop(0.5, 'rgba(255,255,255,0.04)');
+  sheenGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  sx.fillStyle = sheenGrad;
+  sx.fillRect(0, 0, 256, 256);
+  const sheen = new THREE.Mesh(new THREE.CircleGeometry(SCREEN_R + 0.035, 96),
+    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(sheenCanvas), transparent: true, depthWrite: false }));
+  sheen.position.set(0, SCREEN_Y, FRONT + 0.006);
+  device.add(sheen);
+
+  // Arriba, dos círculos negros decorativos (no se presionan).
+  for (const x of [-0.62, 0.62]) {
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.03, 48), dark);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.set(x, 1.12, FRONT + 0.005);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.125, 0.07, 48), rubber);
+    cap.rotation.x = Math.PI / 2;
+    cap.position.set(x, 1.12, FRONT + 0.04);
+    device.add(rim, cap);
+  }
+
+  // Los botones son las piezas de los costados: PWR (izquierda) y BOOT (derecha, para hablar).
+  const SIDE_X = W / 2 + 0.05;
+  const sideButton = (side, text) => {
+    const cap = slab(0.16, 0.5, 0.06, 0.26, 0.03, 0.13, rubber);
+    cap.position.set(side * SIDE_X, 0.5, 0);
+    cap.userData.side = side;
+    const hit = new THREE.Mesh(new THREE.SphereGeometry(0.32), new THREE.MeshBasicMaterial({ visible: false }));
+    hit.position.set(side * (SIDE_X + 0.1), 0.5, 0);
+    device.add(cap, hit);
+    // Cordón que cuelga del botón.
+    const path = new THREE.CatmullRomCurve3([[1.05, 0.3, 0], [1.14, 0.12, 0.03], [1.16, -0.1, 0.03], [1.1, -0.26, 0], [1.02, -0.2, -0.03],
+      [1.0, 0.0, -0.04], [1.03, 0.28, -0.02]].map(([x, y, z]) => new THREE.Vector3(side * x, y, z)));
+    device.add(new THREE.Mesh(new THREE.TubeGeometry(path, 48, 0.028, 10), rubber));
+
+    const c = document.createElement('canvas');
+    c.width = 256; c.height = 96;
+    const cx = c.getContext('2d');
+    cx.font = '600 52px -apple-system, "Segoe UI", sans-serif';
+    cx.textAlign = 'center'; cx.textBaseline = 'middle';
+    cx.fillStyle = matchMedia('(prefers-color-scheme: dark)').matches ? '#98948a' : '#77736b';
+    cx.fillText(text, 128, 50);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, transparent: true, depthWrite: false }));
+    sp.position.set(side * (SIDE_X + 0.42), 0.95, 0);
+    sp.scale.set(0.56, 0.21, 1);
+    device.add(sp);
+    return { cap, hit };
+  };
+  const pwr = sideButton(-1, 'PWR');
+  const boot = sideButton(1, 'BOOT');
+  bootMesh = boot.cap; pwrMesh = pwr.cap;
+
+  // Parlante abajo: un panel negro con su marco. Es solo visual.
+  const speakerRim = slab(1.14, 0.84, 0.3, 0.06, 0.02, FRONT + 0.03, dark);
+  const speakerPad = slab(1.0, 0.7, 0.24, 0.05, 0.02, FRONT + 0.05, rubber);
+  speakerRim.position.y = speakerPad.position.y = -0.88;
+  device.add(speakerRim, speakerPad);
+
+  // Puerto USB-C abajo.
+  const usb = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.2, 4, 12), dark);
+  usb.rotation.z = Math.PI / 2;
+  usb.position.set(0, -H / 2 + 0.01, 0);
+  device.add(usb);
+
+  // LED RGB arriba, entre los dos botones, con su resplandor.
+  const ledMat = new THREE.MeshBasicMaterial({ color: 0x222222 });
+  const ledMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.035, 0.07, 6, 16), ledMat);
+  ledMesh.rotation.z = Math.PI / 2;
+  ledMesh.position.set(0, 1.34, FRONT);
+  device.add(ledMesh);
+  const glowCanvas = document.createElement('canvas');
+  glowCanvas.width = glowCanvas.height = 128;
+  const gx = glowCanvas.getContext('2d');
+  const grad = gx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.25, 'rgba(255,255,255,0.45)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  gx.fillStyle = grad;
+  gx.fillRect(0, 0, 128, 128);
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: new THREE.CanvasTexture(glowCanvas), blending: THREE.NormalBlending, transparent: true, depthWrite: false }));
+  glow.position.set(0, 1.34, FRONT + 0.05);
+  device.add(glow);
+  const ledLight = new THREE.PointLight(0xffffff, 0, 2.5, 2);
+  ledLight.position.set(0, 1.34, FRONT + 0.5);
+  device.add(ledLight);
+
+  // Girar con el puntero; al soltar vuelve despacio a una pose cómoda.
+  const REST = { x: 0.08, y: -0.38 };
+  const rot = { ...REST };
+  let drag = null, idleSince = performance.now();
+  const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+  const pick = (e) => {
+    const r = stage.getBoundingClientRect();
+    ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    const hits = ray.intersectObjects([boot.hit, pwr.hit, shell], false);
+    return hits[0]?.object === boot.hit ? 'boot' : hits[0]?.object === pwr.hit ? 'pwr' : null;
+  };
+  let holding3D = false;
+  stage.addEventListener('pointerdown', (e) => {
+    try { stage.setPointerCapture(e.pointerId); } catch { /* puntero sin captura */ }
+    const what = pick(e);
+    if (what === 'boot') { holding3D = true; setPressed(true); }
+    else if (what === 'pwr') togglePower();
+    else { drag = { x: e.clientX, y: e.clientY, rx: rot.x, ry: rot.y }; stage.classList.add('dragging'); }
+    e.preventDefault();
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (drag) {
+      rot.y = drag.ry + (e.clientX - drag.x) * 0.01;
+      rot.x = Math.max(-1.2, Math.min(1.2, drag.rx + (e.clientY - drag.y) * 0.01));
+    } else if (!holding3D) {
+      stage.classList.toggle('over-button', pick(e) !== null);
+    }
+  });
+  const release = () => {
+    if (holding3D) { holding3D = false; setPressed(false); }
+    if (drag) { drag = null; stage.classList.remove('dragging'); idleSince = performance.now(); }
+  };
+  stage.addEventListener('pointerup', release);
+  stage.addEventListener('pointercancel', release);
+
+  const resize = () => {
+    const w = stage.clientWidth, h = stage.clientHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.position.z = w < 480 ? 9.0 : 7.3;
+    camera.updateProjectionMatrix();
+  };
+  new ResizeObserver(resize).observe(stage);
+  resize();
+
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const color = new THREE.Color();
+  renderer.setAnimationLoop((ms) => {
+    if (!drag && ms - idleSince > 4000) { // vuelve a la pose de descanso
+      rot.x += (REST.x - rot.x) * 0.03;
+      rot.y += (REST.y - rot.y) * 0.03;
+    }
+    const sway = still || drag ? 0 : Math.sin(ms / 1600) * 0.07;
+    device.rotation.set(rot.x, rot.y + sway, 0);
+    device.position.y = still ? 0 : Math.sin(ms / 1100) * 0.03;
+
+    bootMesh.position.x += ((pressed && power ? SIDE_X - 0.05 : SIDE_X) - bootMesh.position.x) * 0.4;
+    const m = Math.max(...led) / 255;
+    color.setRGB(led[0] / 255, led[1] / 255, led[2] / 255, THREE.SRGBColorSpace);
+    ledMat.color.copy(m > 0 ? color : color.set(0x2a2a2a));
+    glow.material.color.setRGB(led[0] / 255, led[1] / 255, led[2] / 255, THREE.SRGBColorSpace);
+    glow.scale.setScalar(m > 0 ? 0.18 + m * 0.2 : 0.0001);
+    glow.material.opacity = 0.75;
+    ledLight.color.copy(glow.material.color);
+    ledLight.intensity = m * 0.35;
+    renderer.render(scene, camera);
+  });
+}
+
+try {
+  build3D();
+} catch (err) {
+  // Sin WebGL: se muestra la pantalla sola y todo lo demás sigue funcionando.
+  console.error(err);
+  stage.style.cursor = 'default';
+  const box = document.createElement('div');
+  box.id = 'no3d';
+  lcd.style.cssText = 'width:240px;height:240px;border-radius:50%';
+  box.append(lcd);
+  stage.replaceChildren(box);
+}
+
+// ---------- Controles fuera del modelo ----------
+const bootBtn = $('boot');
+bootBtn.addEventListener('pointerdown', (e) => { try { bootBtn.setPointerCapture(e.pointerId); } catch { /* puntero sin captura */ } setPressed(true); });
+bootBtn.addEventListener('pointerup', () => setPressed(false));
+bootBtn.addEventListener('pointercancel', () => setPressed(false));
+bootBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+$('pwr').addEventListener('click', togglePower);
+const typing = () => document.activeElement?.tagName === 'INPUT';
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && !typing()) { e.preventDefault(); if (!e.repeat) setPressed(true); }
+});
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'Space' && !typing()) { e.preventDefault(); setPressed(false); }
+});
+window.addEventListener('blur', () => setPressed(false));
+
+petInit();
+wasDead = pet.dead;
+lastLife = shownLife = petLife();
+log('tama', 'listo: mantén presionado BOOT para hablar');
+play('hello');
+setInterval(tick, 30);
+tick();
+window.addEventListener('pagehide', petSave);
+
+// Para pruebas desde la consola del navegador, como la consola serie de la placa.
+window.tama = { press: setPressed, power: togglePower, status: () => ({ state, life: petLife(), dead: pet.dead, power, led }) };
+</script>
+</body>
+</html>

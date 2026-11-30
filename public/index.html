@@ -24,6 +24,7 @@
   .pet canvas { width: 240px; height: 240px; border-radius: 50%; 
                 box-shadow: 0 0 0 6px var(--card), 0 0 0 7px var(--line); }
   .pet-life { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+  .pet-link { color: var(--accent); font-size: 14px; }
   .pet-note { color: var(--muted); margin-top: -8px; text-align: center; }
 
   .stats { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px;
@@ -77,6 +78,7 @@
     <canvas id="pet" width="240" height="240" role="img" aria-label="Tamagochi"></canvas>
     <div class="pet-life" id="pet-life"></div>
     <div class="pet-note" id="pet-note"></div>
+    <a class="pet-link" href="/tamagochi/">Abrir el tamagochi virtual en 3D</a>
   </section>
 
   <section class="stats" id="stats" hidden>
