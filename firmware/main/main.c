@@ -66,27 +66,67 @@ static void request_sync(void)
     }
 }
 
-// Mantiene a la web al día: informa al arrancar, cuando cambia algo y cada
-// tanto. La muerte queda guardada como pendiente y se reintenta hasta que la
-// web confirme, aunque en ese momento no hubiera Wi-Fi o la placa se reinicie.
+// Mantiene a la web al día.
+//
+// Vivo: informa al arrancar, cuando cambia algo y cada tanto; si la web no
+// responde, espera cada vez más entre intentos (30 s, 1 min... hasta 15 min).
+//
+// Muerto: no anda llamando. Solo habla con la web en tres momentos:
+//   - al morir, un único aviso (si no hay Wi-Fi, se pierde: la web igual lo
+//     deduce porque calcula la vida, y se entera con el próximo contacto);
+//   - al encender, una vez, para preguntar si la web marcó que revive;
+//   - al enviar un audio (esa respuesta también dice si revive; ver ST_SEND).
+// Sin Wi-Fi o sin la marca de la web, sigue muerto.
+#define BOOT_ASK_WINDOW_MS 60000  // cuánto espera al Wi-Fi tras encender para preguntar
+
 static void sync_task(void *arg)
 {
     int64_t last_ok = -REPORT_EVERY_MS;
+    int64_t retry_at = 0;
+    int fails = 0;
+    bool boot_ask = pet_is_dead();  // encendió muerto: toca preguntar una vez
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(30000));
-        bool due = s_sync_now || pet_death_unreported() || now_ms() - last_ok >= REPORT_EVERY_MS;
-        if (!due || !net_connected() || s_state == ST_SEND) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(boot_ask ? 1000 : 30000));
+        if (s_state == ST_SEND) {
+            continue;
+        }
+
+        if (pet_is_dead()) {
+            if (boot_ask) {
+                if (net_connected()) {
+                    boot_ask = false;
+                    if (net_report_state(true) == REPORT_REVIVE) {
+                        pet_revive();
+                        audio_play(SOUND_REVIVE);
+                        s_sync_now = true;  // ya vivo, confirma su estado
+                    }
+                } else if (now_ms() > BOOT_ASK_WINDOW_MS) {
+                    boot_ask = false;  // no hubo Wi-Fi: sigue muerto
+                }
+            } else if (s_sync_now) {
+                s_sync_now = false;  // aviso de muerte: un solo intento
+                if (net_connected() && net_report_state(false) != REPORT_FAILED) {
+                    pet_death_reported();
+                }
+            }
+            continue;
+        }
+        boot_ask = false;
+
+        bool due = s_sync_now || now_ms() - last_ok >= REPORT_EVERY_MS;
+        if (!due || !net_connected() || now_ms() < retry_at) {
             continue;
         }
         s_sync_now = false;
-        bool was_dead = pet_is_dead();
-        if (net_report_state()) {
+        if (net_report_state(false) != REPORT_FAILED) {
             last_ok = now_ms();
-            if (was_dead) {
-                pet_death_reported();
-            }
+            fails = 0;
+            retry_at = 0;
         } else {
-            s_sync_now = true;  // se reintenta en la próxima vuelta
+            s_sync_now = true;
+            int64_t wait = 30000LL << (fails < 5 ? fails : 5);
+            retry_at = now_ms() + (wait > REPORT_EVERY_MS ? REPORT_EVERY_MS : wait);
+            fails++;
         }
     }
 }
@@ -315,6 +355,9 @@ void app_main(void)
                 ESP_LOGI(TAG, "entregado=%d transcrito=%d palabras=%d revivir=%d -> +%d", s_result.delivered,
                          s_result.transcribed, s_result.words, s_result.revive, gain);
                 // Muerto se queda muerto, salvo que la web haya marcado que revive.
+                if (s_result.delivered && pet_is_dead()) {
+                    pet_death_reported();  // el audio lleva el estado: la web ya sabe que murió
+                }
                 bool revived = pet_is_dead() && s_result.revive;
                 if (revived) {
                     pet_revive();

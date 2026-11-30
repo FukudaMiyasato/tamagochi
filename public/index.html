@@ -237,7 +237,7 @@ function tickPet() {
   const left = hours >= 1 ? `${Math.floor(hours)} h` : `${Math.max(1, Math.ceil(hours * 60))} min`;
   lifeEl.textContent = dead ? 'Murió de hambre' : `${Math.ceil(life / 10)}% de vida`;
   noteEl.textContent =
-    dead ? (p.revivePending ? 'Revivirá cuando reciba el próximo mensaje.' : 'Solo revive si lo autorizas aquí y luego le envías un mensaje.')
+    dead ? (p.revivePending ? 'Revivirá cuando le envíes un mensaje o lo apagues y enciendas.' : 'Solo revive si lo autorizas aquí.')
     : p.asleep ? `Duerme hasta las ${pet.rules.wake_hour} am. Dormido no pierde vida.`
     : `Baja 5% por hora; le quedan ${left} despierto sin comer.`;
   reviveBtn.hidden = !dead || p.revivePending;

@@ -16,5 +16,7 @@ void net_start(void);
 bool net_connected(void);
 // Envía a la API el audio guardado en la partición, como WAV.
 feed_result_t net_send_audio(const esp_partition_t *part, size_t pcm_bytes);
-// Informa a la web el estado de la mascota. Devuelve true si la web lo recibió.
-bool net_report_state(void);
+typedef enum { REPORT_FAILED, REPORT_OK, REPORT_REVIVE } report_t;
+// Informa a la web el estado de la mascota. Con `ask_revive`, además pregunta si
+// la web dejó marcado que debe revivir (REPORT_REVIVE).
+report_t net_report_state(bool ask_revive);

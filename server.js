@@ -251,13 +251,20 @@ app.get('/api/pet', wrap(async (req, res) => {
 }));
 
 // El dispositivo informa su estado (al arrancar, al comer, cada tanto y al morir).
+// Si llega muerto y pregunta (`ask_revive`, lo hace al encender), la respuesta
+// dice si la web marcó que revive.
 app.post('/api/pet/state', requireKey, express.json(), wrap(async (req, res) => {
-  const pet = applyReport(await getPet(), req.body || {});
+  let pet = applyReport(await getPet(), req.body || {});
+  const revive = pet.dead && pet.revive_pending && req.body?.ask_revive === true;
+  if (revive) {
+    pet = { ...pet, dead: false, died_at: null, revive_pending: false, form: 'zombie', life: PET_RULES.revive_life };
+  }
   await savePet(pet);
-  res.json(publicPet(pet));
+  res.json({ ...publicPet(pet), revive });
 }));
 
-// Botón "Revivir" de la web: queda marcado hasta que llegue el próximo mensaje del dispositivo.
+// Botón "Revivir" de la web: queda marcado hasta que el dispositivo pregunte
+// (al encender) o envíe su próximo mensaje.
 app.post('/api/pet/revive', wrap(async (req, res) => {
   const pet = { ...(await getPet()), revive_pending: true };
   await savePet(pet);

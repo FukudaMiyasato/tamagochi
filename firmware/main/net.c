@@ -239,15 +239,15 @@ done:
     return r;
 }
 
-bool net_report_state(void)
+report_t net_report_state(bool ask_revive)
 {
     if (!s_connected) {
-        return false;
+        return REPORT_FAILED;
     }
     static const char *const FORMS[] = { "normal", "zombie", "golden", "emo" };
-    char json[96];
-    int len = snprintf(json, sizeof(json), "{\"life\":%d,\"dead\":%s,\"form\":\"%s\"}", pet_life(),
-                       pet_is_dead() ? "true" : "false", FORMS[pet_form()]);
+    char json[112], body[512];
+    int len = snprintf(json, sizeof(json), "{\"life\":%d,\"dead\":%s,\"form\":\"%s\",\"ask_revive\":%s}", pet_life(),
+                       pet_is_dead() ? "true" : "false", FORMS[pet_form()], ask_revive ? "true" : "false");
 
     esp_http_client_config_t cfg = {
         .url = PET_STATE_URL,
@@ -257,15 +257,23 @@ bool net_report_state(void)
     };
     esp_http_client_handle_t http = esp_http_client_init(&cfg);
     if (!http) {
-        return false;
+        return REPORT_FAILED;
     }
     esp_http_client_set_header(http, "Content-Type", "application/json");
 #ifdef API_KEY
     esp_http_client_set_header(http, "Authorization", "Bearer " API_KEY);
 #endif
-    esp_http_client_set_post_field(http, json, len);
-    bool ok = esp_http_client_perform(http) == ESP_OK && esp_http_client_get_status_code(http) == 200;
-    ESP_LOGI(TAG, "estado %s -> %s", json, ok ? "recibido" : "no entregado");
+    report_t result = REPORT_FAILED;
+    if (esp_http_client_open(http, len) == ESP_OK && esp_http_client_write(http, json, len) == len) {
+        esp_http_client_fetch_headers(http);
+        int n = esp_http_client_read_response(http, body, sizeof(body) - 1);
+        body[n > 0 ? n : 0] = 0;
+        if (esp_http_client_get_status_code(http) == 200) {
+            result = strstr(body, "\"revive\":true") ? REPORT_REVIVE : REPORT_OK;
+        }
+    }
+    ESP_LOGI(TAG, "estado %s -> %s", json,
+             result == REPORT_FAILED ? "no entregado" : (result == REPORT_REVIVE ? "recibido: revive" : "recibido"));
     esp_http_client_cleanup(http);
-    return ok;
+    return result;
 }

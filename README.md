@@ -102,8 +102,8 @@ Placa: Spotpear Toy AI Core C3 1.28 (ESP32-C3, pantalla GC9A01 de 240x240, códe
 - Cada mensaje entregado devuelve 5% de vida, sin pasar de 100%.
 - De 7 pm a 7 am (hora de Perú) duerme y no pierde vida. Necesita Wi-Fi para saber la hora; sin hora, no duerme.
 - Si la vida llega a cero, muere y queda muerto: los mensajes ya no lo alimentan.
-- Al morir avisa a la web (`POST /api/pet/state`). Si en ese momento no hay conexión, el aviso queda guardado en la placa y se reintenta cada 30 segundos hasta que la web lo confirme, aunque la placa se reinicie.
-- Para revivirlo: en el home aparece el botón **Revivir**; queda marcado y, cuando el dispositivo envía el siguiente mensaje, revive con 50% de vida. Desde entonces es zombi (`assets/mascota-zombi.webp`), y eso ya no cambia.
+- Al morir avisa a la web una sola vez (`POST /api/pet/state`). Muerto no sigue llamando: solo habla con la web al encender y al enviar un audio.
+- Para revivirlo: en el home aparece el botón **Revivir**, que lo deja marcado. La placa pregunta por esa marca en dos momentos: al encender y al enviar un audio. Si está marcado, revive con 50% de vida; sin Wi-Fi o sin la marca, sigue muerto. Desde entonces es zombi (`assets/mascota-zombi.webp`), y eso ya no cambia.
 - Al cerrar el día (cuando se duerme): si termina 3 días seguidos con más de 90% de vida se vuelve **golden**; si termina 3 días seguidos con menos de 10%, **emo**. Solo cambia desde el aspecto normal: una vez golden o emo, lo único que puede pasarle es volverse zombi al revivir.
 - La vida se guarda en la placa: si la apagas, al volver descuenta las horas despierto que estuvo apagada.
 - El Wi-Fi se toma del que ya tenía guardado el firmware original. Si no hay, crea `firmware/main/secrets.h` con `#define WIFI_SSID "..."` y `#define WIFI_PASSWORD "..."`. Para una red de respaldo, agrega `WIFI_SSID_2` y `WIFI_PASSWORD_2` (y hasta una tercera con `_3`): si una red no aparece tras dos intentos, prueba la siguiente.

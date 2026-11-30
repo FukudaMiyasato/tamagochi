@@ -151,6 +151,7 @@ function petInit() {
       }
     }
   } catch { /* sin datos guardados: empieza con la vida llena */ }
+  if (pet.dead && pet.revivePending) petRevive(); // al encender pregunta si lo revivieron
   pet.last = Date.now();
   petSave();
   log('pet', `vida ${petLife()}/1000${pet.dead ? ' (muerto)' : ''}, forma ${pet.form}, racha alta ${pet.daysHigh}, racha baja ${pet.daysLow}`);
@@ -614,7 +615,7 @@ function updateStatus() {
     : state === ST.SEND ? 'Enviando el audio…'
     : state === ST.FED ? '¡Comió!'
     : state === ST.FAIL ? (failNoVoice ? 'No oyó ninguna voz.' : pet.dead ? 'Sigue muerto.' : 'No se pudo alimentar.')
-    : pet.dead ? (pet.revivePending ? 'Revivirá cuando reciba el próximo mensaje.' : 'Solo revive si pulsas Revivir y luego le envías un mensaje.')
+    : pet.dead ? (pet.revivePending ? 'Revivirá cuando le envíes un mensaje o lo apagues y enciendas.' : 'Solo revive si pulsas Revivir.')
     : petAsleep() ? `Duerme hasta las ${WAKE_HOUR} am. Dormido no pierde vida.`
     : `Baja 5% por hora; le quedan ${left} despierto sin comer.`;
   $('revive').hidden = !pet.dead || pet.revivePending;
@@ -631,6 +632,7 @@ function togglePower() {
   power = !power;
   if (power) {
     log('tama', 'encendido');
+    if (pet.dead && pet.revivePending) petRevive(); // al encender pregunta si lo revivieron
     wasDead = pet.dead;
     lastLife = shownLife = petLife();
     setState(ST.IDLE);
@@ -890,7 +892,7 @@ bootBtn.addEventListener('pointercancel', () => setPressed(false));
 bootBtn.addEventListener('contextmenu', (e) => e.preventDefault());
 $('pwr').addEventListener('click', togglePower);
 // En el dispositivo real este botón está en el home de la web; aquí vale solo para el virtual.
-$('revive').addEventListener('click', () => { pet.revivePending = true; petSave(); log('web', 'marcado para revivir con el próximo mensaje'); });
+$('revive').addEventListener('click', () => { pet.revivePending = true; petSave(); log('web', 'marcado para revivir: lo hará con el próximo mensaje o al encender'); });
 const typing = () => document.activeElement?.tagName === 'INPUT';
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !typing()) { e.preventDefault(); if (!e.repeat) setPressed(true); }
