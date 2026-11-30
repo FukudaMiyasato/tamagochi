@@ -26,6 +26,9 @@ Home: http://localhost:3000
 | `POST` | `/api/audios` | Recibe un audio, lo transcribe y lo clasifica. Responde con el registro. |
 | `GET` | `/api/audios` | Lista todos los audios, del más nuevo al más viejo. |
 | `GET` | `/api/audios/:id` | Un registro. |
+| `GET` | `/api/pet` | Estado de la mascota: vida, si murió, si está marcada para revivir, y las reglas. |
+| `POST` | `/api/pet/state` | El dispositivo informa su vida y si murió (pide la clave si hay `API_KEY`). |
+| `POST` | `/api/pet/revive` | Marca que la mascota revive con el próximo mensaje del dispositivo (botón del home). |
 | `POST` | `/api/audios/:id/analyze` | Clasifica un texto que quedó sin sentimiento. |
 | `GET` | `/api/audios/:id/file` | El audio, solo en registros antiguos que lo conservan. |
 | `POST` | `/api/audios/:id/transcribe` | Reintenta una transcripción (solo registros antiguos con audio). |
@@ -69,7 +72,7 @@ Formatos: mp3, m4a, mp4, wav, webm, ogg, flac, aac. Máximo 25 MB en local y 4 M
 
 ## Tamagochi virtual
 
-En `/tamagochi` hay un modelo 3D del dispositivo que funciona igual que el físico: mantén presionado BOOT (o la barra espaciadora), habla y suelta; graba con el micrófono del navegador y envía el audio a la misma API. Tiene la misma pantalla, sonidos, luz y reglas de vida, y PWR lo apaga y enciende. Su vida es propia (se guarda en el navegador), no la del dispositivo físico. Si la API pide clave, la página la solicita y la guarda solo en ese navegador.
+En `/tamagochi` hay un modelo 3D del dispositivo que funciona igual que el físico: mantén presionado BOOT (o la barra espaciadora), habla y suelta; graba con el micrófono del navegador y envía el audio a la misma API. Tiene la misma pantalla, sonidos, luz y reglas de vida (incluido dormir, morir y revivir con su propio botón Revivir), y PWR lo apaga y enciende. Su vida es propia (se guarda en el navegador), no la del dispositivo físico. Si la API pide clave, la página la solicita y la guarda solo en ese navegador.
 
 ## Almacenamiento
 
@@ -94,14 +97,17 @@ Leer el listado es público siempre, porque lo usa el home.
 
 Placa: Spotpear Toy AI Core C3 1.28 (ESP32-C3, pantalla GC9A01 de 240x240, códec ES8311 con micrófono, botón BOOT).
 
-- El aro alrededor de la pantalla es la vida. Se vacía en una hora; si llega a cero, el animalito muere.
+- El aro alrededor de la pantalla es la vida. Baja 5% por cada hora despierto.
 - Para alimentarlo: mantén presionado el botón BOOT, habla y suelta. El audio se envía a la API.
-- Cada palabra que se entiende devuelve 10% de vida (10 palabras llenan el aro). Si el audio llegó pero no se pudo transcribir, cuenta 3% por segundo.
-- Un audio que sí alimenta también revive a un animalito muerto.
-- La vida se guarda en la placa: si la apagas, al volver descuenta el tiempo que estuvo apagada.
+- Cada mensaje entregado devuelve 5% de vida, sin pasar de 100%.
+- De 7 pm a 7 am (hora de Perú) duerme y no pierde vida. Necesita Wi-Fi para saber la hora; sin hora, no duerme.
+- Si la vida llega a cero, muere y queda muerto: los mensajes ya no lo alimentan.
+- Al morir avisa a la web (`POST /api/pet/state`). Si en ese momento no hay conexión, el aviso queda guardado en la placa y se reintenta cada 30 segundos hasta que la web lo confirme, aunque la placa se reinicie.
+- Para revivirlo: en el home aparece el botón **Revivir**; queda marcado y, cuando el dispositivo envía el siguiente mensaje, revive con 50% de vida. Desde entonces usa el segundo juego de sprites (`assets/mascota-zombi.webp`).
+- La vida se guarda en la placa: si la apagas, al volver descuenta las horas despierto que estuvo apagada.
 - El Wi-Fi se toma del que ya tenía guardado el firmware original. Si no hay, crea `firmware/main/secrets.h` con `#define WIFI_SSID "..."` y `#define WIFI_PASSWORD "..."`.
 
-- **Mascota:** las 15 expresiones salen de `assets/mascota.webp`. Para cambiarla, reemplaza esa imagen (misma disposición de 5x3) y ejecuta `python tools/make_sprites.py`, que regenera los sprites de la placa y de la web.
+- **Mascota:** las 15 expresiones salen de `assets/mascota.webp` (normal) y `assets/mascota-zombi.webp` (revivida). Para cambiarlas, reemplaza esas imágenes (misma disposición de 5x3) y ejecuta `python tools/make_sprites.py`, que regenera los sprites de la placa y de la web.
 - **Sonidos:** melodías cortas por el parlante al encender, comer, fallar, tener hambre, morir y revivir. Volumen en `SOUND_VOLUME` (0 lo silencia).
 - **Luz:** el LED de la placa respira en verde, amarillo o rojo según la vida; rojo fijo al grabar, azul al enviar, rosa al comer y naranja si falla. Brillo en `LED_BRIGHTNESS`.
 

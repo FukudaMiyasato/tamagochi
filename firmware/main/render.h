@@ -29,14 +29,16 @@ typedef enum {
 
 #define SPRITE_W 176
 #define SPRITE_H 150
-#define SPRITES_BYTES (SPR_COUNT * SPRITE_W * SPRITE_H * 2)
+// sprites.bin trae dos juegos: el normal y, a continuación, el de la mascota revivida.
+#define SPRITE_SETS 2
+#define SPRITES_BYTES (SPRITE_SETS * SPR_COUNT * SPRITE_W * SPRITE_H * 2)
 
 #define SCENE_BARS 9
 #define BAR_MAX_H 22
 
 typedef struct {
     int16_t life;      // 0..1000, cuánto del aro está lleno
-    uint8_t sprite;    // sprite_t
+    uint8_t sprite;    // sprite_t (+ SPR_COUNT si ya revivió)
     int8_t bounce;     // desplazamiento vertical de la mascota, en píxeles
     int8_t sway;       // desplazamiento horizontal (se balancea al pensar)
     uint8_t ring_dim;  // el aro parpadea cuando queda poca vida

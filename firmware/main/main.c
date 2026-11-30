@@ -1,5 +1,6 @@
-// Tamagochi: un animalito en el centro y un aro de vida que se vacía en una
-// hora. Se alimenta con audios: mantén presionado el botón, habla y suelta.
+// Tamagochi: un animalito en el centro y un aro de vida que baja 5% por hora.
+// Se alimenta con audios: mantén presionado el botón, habla y suelta. De noche
+// duerme; si muere, solo revive cuando la web lo autoriza.
 #include <stdio.h>
 #include <string.h>
 
@@ -27,6 +28,8 @@ static volatile bool s_send_done;
 static feed_result_t s_result;
 static uint8_t s_bars[SCENE_BARS];  // historial de volumen mientras escucha
 static bool s_fail_no_voice;  // el último fallo fue por no oír voz
+static TaskHandle_t s_sync_task;
+static volatile bool s_sync_now;  // hay algo nuevo que informar a la web
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -45,15 +48,47 @@ static void send_task(void *arg)
     vTaskDelete(NULL);
 }
 
-// Cuánta vida da un audio, en milésimas.
-static int gain_for(const feed_result_t *r, size_t pcm_bytes)
+// Cuánta vida da un audio, en milésimas: un mensaje entregado vale lo mismo
+// sea corto o largo. Si se transcribió y no tenía ninguna palabra, no cuenta.
+static int gain_for(const feed_result_t *r)
 {
-    if (!r->delivered) {
+    if (!r->delivered || (r->transcribed && r->words == 0)) {
         return 0;
     }
-    int gain = r->transcribed ? r->words * GAIN_PER_WORD
-                              : (int)(pcm_bytes / (SAMPLE_RATE * 2)) * GAIN_PER_SECOND;
-    return gain > 1000 ? 1000 : gain;
+    return GAIN_PER_MESSAGE;
+}
+
+static void request_sync(void)
+{
+    s_sync_now = true;
+    if (s_sync_task) {
+        xTaskNotifyGive(s_sync_task);
+    }
+}
+
+// Mantiene a la web al día: informa al arrancar, cuando cambia algo y cada
+// tanto. La muerte queda guardada como pendiente y se reintenta hasta que la
+// web confirme, aunque en ese momento no hubiera Wi-Fi o la placa se reinicie.
+static void sync_task(void *arg)
+{
+    int64_t last_ok = -REPORT_EVERY_MS;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(30000));
+        bool due = s_sync_now || pet_death_unreported() || now_ms() - last_ok >= REPORT_EVERY_MS;
+        if (!due || !net_connected() || s_state == ST_SEND) {
+            continue;
+        }
+        s_sync_now = false;
+        bool was_dead = pet_is_dead();
+        if (net_report_state()) {
+            last_ok = now_ms();
+            if (was_dead) {
+                pet_death_reported();
+            }
+        } else {
+            s_sync_now = true;  // se reintenta en la próxima vuelta
+        }
+    }
 }
 
 static bool button_pressed(void)
@@ -120,16 +155,22 @@ static void build_scene(scene_t *s, int shown_life)
         s->bounce = (t / 200) % 2 ? -4 : 0;
         break;
     case ST_FAIL:
-        s->sprite = s_fail_no_voice ? SPR_ANGRY : SPR_DIZZY;
+        s->sprite = s_fail_no_voice ? SPR_ANGRY : (dead ? SPR_DEAD : SPR_DIZZY);
         break;
     default:
         if (dead) {
             s->sprite = SPR_DEAD;
+        } else if (pet_is_asleep()) {
+            s->sprite = SPR_SLEEP;
+            s->bounce = (t / 1600) % 2 ? 2 : 0;  // respira despacio
         } else {
             s->sprite = idle_sprite(shown_life, t);
             s->bounce = (t / (shown_life < 300 ? 900 : 500)) % 2 ? 3 : 0;
         }
         break;
+    }
+    if (pet_is_zombie()) {
+        s->sprite += SPR_COUNT;  // segundo juego de sprites
     }
 }
 
@@ -162,6 +203,8 @@ static void update_led(int life)
     }
     if (pet_is_dead()) {
         led_set(0, 0, 0);
+    } else if (pet_is_asleep()) {
+        led_set(0, 0, breath / 10);  // azul muy tenue mientras duerme
     } else if (life < 100) {
         led_set((t / 400) % 2 ? 255 : 0, 0, 0);
     } else if (life < 300) {
@@ -197,6 +240,7 @@ void app_main(void)
     }
     net_start();
     audio_play(SOUND_HELLO);
+    xTaskCreate(sync_task, "sync", 8192, NULL, 4, &s_sync_task);
 
     bool was_dead = pet_is_dead();
     int last_life = pet_life();
@@ -209,13 +253,19 @@ void app_main(void)
     for (;;) {
         pet_tick();
 
-        // Consola serie: 'r' simula mantener el botón 3 s; 's' imprime el estado.
+        // Consola serie, para pruebas: 'r' simula mantener el botón 3 s; 's' imprime
+        // el estado; 'k' lo deja a segundos de morir; 'n' lo deja como nuevo.
         int ch = fgetc(stdin);
         if (ch == 'r') {
             test_ticks = 3000 / 30;
+        } else if (ch == 'k' || ch == 'n') {
+            pet_debug(ch == 'k');
+            shown_life = pet_life();
+            request_sync();
         } else if (ch == 's') {
-            ESP_LOGI(TAG, "estado=%d vida=%d muerto=%d wifi=%d heap=%u", s_state, pet_life(), pet_is_dead(),
-                     net_connected(), (unsigned)esp_get_free_heap_size());
+            ESP_LOGI(TAG, "estado=%d vida=%d muerto=%d revivido=%d dormido=%d pendiente=%d wifi=%d heap=%u", s_state, pet_life(),
+                     pet_is_dead(), pet_is_zombie(), pet_is_asleep(), pet_death_unreported(), net_connected(),
+                     (unsigned)esp_get_free_heap_size());
         }
         if (test_ticks > 0) {
             test_ticks--;
@@ -252,16 +302,22 @@ void app_main(void)
             break;
         case ST_SEND:
             if (s_send_done) {
-                int gain = gain_for(&s_result, s_rec_bytes);
-                ESP_LOGI(TAG, "entregado=%d transcrito=%d palabras=%d -> +%d", s_result.delivered,
-                         s_result.transcribed, s_result.words, gain);
-                bool revived = gain > 0 && pet_is_dead();
+                int gain = gain_for(&s_result);
+                ESP_LOGI(TAG, "entregado=%d transcrito=%d palabras=%d revivir=%d -> +%d", s_result.delivered,
+                         s_result.transcribed, s_result.words, s_result.revive, gain);
+                // Muerto se queda muerto, salvo que la web haya marcado que revive.
+                bool revived = pet_is_dead() && s_result.revive;
+                if (revived) {
+                    pet_revive();
+                }
+                bool fed = gain > 0 && !pet_is_dead();
                 pet_feed(gain);
                 s_fail_no_voice = false;
-                audio_play(gain <= 0 ? SOUND_FAIL : (revived ? SOUND_REVIVE : SOUND_FED));
+                audio_play(!fed ? SOUND_FAIL : (revived ? SOUND_REVIVE : SOUND_FED));
                 was_dead = pet_is_dead();
                 last_life = pet_life();
-                set_state(gain > 0 ? ST_FED : ST_FAIL);
+                set_state(fed ? ST_FED : ST_FAIL);
+                request_sync();
             }
             break;
         case ST_FED:
@@ -299,7 +355,8 @@ void app_main(void)
         if (s_state == ST_IDLE) {
             if (pet_is_dead() && !was_dead) {
                 audio_play(SOUND_DEAD);
-            } else if (!pet_is_dead() && ((last_life >= 300 && life < 300) || (last_life >= 100 && life < 100))) {
+                request_sync();  // avisa a la web que murió
+            } else if (!pet_is_dead() && !pet_is_asleep() && ((last_life >= 300 && life < 300) || (last_life >= 100 && life < 100))) {
                 audio_play(SOUND_HUNGRY);
             }
             was_dead = pet_is_dead();

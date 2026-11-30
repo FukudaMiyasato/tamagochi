@@ -3,6 +3,8 @@
 
 // A dónde se envía cada audio.
 #define API_URL "https://tamagochi-omega.vercel.app/api/audios?filename=comida.wav"
+// A dónde informa su estado (vida, si murió) para que la web lo muestre.
+#define PET_STATE_URL "https://tamagochi-omega.vercel.app/api/pet/state"
 
 // Pantalla GC9A01 (SPI). No tiene pin de reset ni de retroiluminación.
 #define PIN_LCD_SCLK 0
@@ -41,9 +43,15 @@
 #define SOUND_VOLUME    60   // 0..100; 0 = sin sonido
 #define LED_BRIGHTNESS  40   // 0..255; 0 = luz apagada
 
-// Vida: se vacía en una hora sin comer.
-#define LIFE_MAX_MS        (60LL * 60 * 1000)
-// Cada palabra que se entiende en el audio devuelve 10% de vida (10 palabras = lleno).
-#define GAIN_PER_WORD      100   // en milésimas
-// Si el audio llegó pero no se pudo transcribir, cuenta por duración: 3% por segundo.
-#define GAIN_PER_SECOND    30
+// Vida: baja 5% por cada hora despierto (20 horas despierto la vacían).
+#define LIFE_MAX_MS        (20LL * 60 * 60 * 1000)
+// Cada mensaje entregado devuelve 5% de vida (en milésimas). Nunca pasa de 100%.
+#define GAIN_PER_MESSAGE   50
+// Si muere, queda muerto hasta que lo revivan desde la web; vuelve con esta vida.
+#define REVIVE_LIFE        500
+// Duerme de 7 pm a 7 am (hora de Perú) y dormido no pierde vida.
+#define SLEEP_HOUR         19
+#define WAKE_HOUR          7
+#define TIMEZONE           "<-05>5"
+// Cada cuánto informa su estado a la web aunque no pase nada.
+#define REPORT_EVERY_MS    (15 * 60 * 1000)

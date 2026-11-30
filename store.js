@@ -28,6 +28,7 @@ function createCloudStore() {
       ALTER TABLE audios ALTER COLUMN blob_url DROP NOT NULL;
       ALTER TABLE audios ADD COLUMN IF NOT EXISTS sentiment TEXT;
       ALTER TABLE audios ADD COLUMN IF NOT EXISTS category TEXT;
+      CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `));
   const q = async (text, params) => {
     await init();
@@ -53,6 +54,13 @@ function createCloudStore() {
         [id, status, text, error, sentiment, category]
       ),
     hasAudio: (row) => Boolean(row.blob_url),
+    // Valores sueltos en JSON (por ejemplo, el estado de la mascota).
+    getValue: async (key) => {
+      const row = (await q('SELECT value FROM kv WHERE key = $1', [key]))[0];
+      return row ? JSON.parse(row.value) : null;
+    },
+    setValue: (key, value) =>
+      q('INSERT INTO kv (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify(value)]),
     async readAudio(row) {
       const res = await fetch(row.blob_url);
       if (!res.ok) throw new Error(`No se pudo leer el audio guardado (${res.status})`);
@@ -83,6 +91,7 @@ function createLocalStore() {
       created_at    TEXT NOT NULL
     )
   `);
+  db.exec('CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const cols = db.prepare('PRAGMA table_info(audios)').all().map((c) => c.name);
   for (const col of ['sentiment', 'category']) {
     if (!cols.includes(col)) db.exec(`ALTER TABLE audios ADD COLUMN ${col} TEXT`);
@@ -111,6 +120,13 @@ function createLocalStore() {
       ).run(status, text, error, sentiment, category, id);
     },
     hasAudio: (row) => fs.existsSync(path.join(audioDir, row.filename)),
+    getValue: async (key) => {
+      const row = db.prepare('SELECT value FROM kv WHERE key = ?').get(key);
+      return row ? JSON.parse(row.value) : null;
+    },
+    setValue: async (key, value) => {
+      db.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
+    },
     readAudio: async (row) => fs.readFileSync(path.join(audioDir, row.filename)),
     sendAudio: (row, res) => {
       res.set('X-Content-Type-Options', 'nosniff');

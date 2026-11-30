@@ -14,6 +14,7 @@
             --accent: #7fc4ae; --bad: #ee8279; }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; background: var(--bg); color: var(--ink);
          font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   main { max-width: 720px; margin: 0 auto; padding: 24px 20px 80px; }
@@ -36,6 +37,7 @@
            padding: 10px 16px; border-radius: 9px; user-select: none; -webkit-user-select: none; touch-action: none; }
   button:hover { border-color: var(--accent); }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #revive { border-color: var(--accent); }
   #boot.down { background: var(--accent); border-color: var(--accent); color: var(--bg); }
   .hint { color: var(--muted); font-size: 13px; text-align: center; margin: 0 0 22px; }
   kbd { font: 12px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; background: var(--card); }
@@ -67,6 +69,7 @@
   <div class="controls">
     <button id="boot">Mantén para hablar (BOOT)</button>
     <button id="pwr">Apagar (PWR)</button>
+    <button id="revive" hidden>Revivir</button>
   </div>
   <p class="hint">Mantén presionado BOOT, habla y suelta. También sirve la barra <kbd>espacio</kbd> o el botón del modelo.
     Arrastra el dispositivo para girarlo.</p>
@@ -94,8 +97,10 @@ const SAMPLE_RATE = 16000;
 const REC_MAX_S = 30, REC_MIN_S = 0.6;
 const VOICE_RATIO = 2.5, VOICE_MIN_MS = 300, VOICE_FLOOR = 150;
 const SOUND_VOLUME = 60;
-const LIFE_MAX_MS = 60 * 60 * 1000;
-const GAIN_PER_WORD = 100, GAIN_PER_SECOND = 30;
+const LIFE_MAX_MS = 20 * 60 * 60 * 1000;   // baja 5% por cada hora despierto
+const GAIN_PER_MESSAGE = 50;               // cada mensaje entregado da 5% (en milésimas)
+const REVIVE_LIFE = 500;                   // vida con la que vuelve al revivir
+const SLEEP_HOUR = 19, WAKE_HOUR = 7, UTC_OFFSET_HOURS = -5; // duerme de 7 pm a 7 am, hora de Perú
 const SCENE_BARS = 9, BAR_MAX_H = 22;
 
 const $ = (id) => document.getElementById(id);
@@ -107,34 +112,48 @@ function log(tag, msg) {
 }
 
 // ---------- Vida (pet.c): se guarda en el navegador y sigue bajando con la página cerrada ----------
-const pet = { lifeMs: LIFE_MAX_MS, dead: false, last: Date.now(), savedAt: 0 };
+const pet = { lifeMs: LIFE_MAX_MS, dead: false, zombie: false, revivePending: false, last: Date.now(), savedAt: 0 };
+const asleepAt = (ms) => {
+  const h = new Date(ms + UTC_OFFSET_HOURS * 3600000).getUTCHours();
+  return h >= SLEEP_HOUR || h < WAKE_HOUR;
+};
+const petAsleep = () => asleepAt(Date.now());
+// Milisegundos despierto entre dos momentos (dormido no pierde vida).
+function awakeMs(from, to) {
+  if (to - from > 4 * 86400000) return LIFE_MAX_MS;
+  let awake = 0;
+  for (let t = from; t < to; t += 60000) if (!asleepAt(t)) awake += Math.min(60000, to - t);
+  return awake;
+}
 function petSave() {
-  localStorage.setItem('tama-sim', JSON.stringify({ lifeMs: pet.lifeMs, dead: pet.dead, epoch: Date.now() }));
+  localStorage.setItem('tama-sim2', JSON.stringify({
+    lifeMs: pet.lifeMs, dead: pet.dead, zombie: pet.zombie, revivePending: pet.revivePending, epoch: Date.now() }));
   pet.savedAt = Date.now();
 }
 function petInit() {
   try {
-    const saved = JSON.parse(localStorage.getItem('tama-sim'));
+    const saved = JSON.parse(localStorage.getItem('tama-sim2'));
     if (saved && Number.isFinite(saved.lifeMs)) {
-      pet.lifeMs = saved.lifeMs;
-      pet.dead = Boolean(saved.dead);
+      Object.assign(pet, { lifeMs: saved.lifeMs, dead: Boolean(saved.dead), zombie: Boolean(saved.zombie),
+                           revivePending: Boolean(saved.revivePending) });
       const gap = Date.now() - saved.epoch;
       if (gap > 0 && !pet.dead) {
-        log('pet', `estuvo apagado ${Math.round(gap / 1000)} s`);
-        pet.lifeMs -= gap;
+        const lost = awakeMs(saved.epoch, Date.now());
+        log('pet', `estuvo apagado ${Math.round(gap / 1000)} s (${Math.round(lost / 1000)} s despierto)`);
+        pet.lifeMs -= lost;
         if (pet.lifeMs <= 0) petDie();
       }
     }
   } catch { /* sin datos guardados: empieza con la vida llena */ }
   pet.last = Date.now();
   petSave();
-  log('pet', `vida ${petLife()}/1000${pet.dead ? ' (muerto)' : ''}`);
+  log('pet', `vida ${petLife()}/1000${pet.dead ? ' (muerto)' : ''}${pet.zombie ? ' (revivido)' : ''}`);
 }
 function petDie() { pet.lifeMs = 0; pet.dead = true; log('pet', 'murió de hambre'); }
 function petTick() {
   const t = Date.now(), dt = t - pet.last;
   pet.last = t;
-  if (!pet.dead) {
+  if (!pet.dead && !asleepAt(t)) {
     pet.lifeMs -= dt;
     if (pet.lifeMs <= 0) { petDie(); petSave(); }
   }
@@ -142,10 +161,14 @@ function petTick() {
 }
 const petLife = () => Math.floor((pet.lifeMs * 1000) / LIFE_MAX_MS);
 function petFeed(gain) {
-  if (gain <= 0) return;
-  if (pet.dead) { log('pet', 'revive'); pet.dead = false; pet.lifeMs = 0; }
+  if (gain <= 0 || pet.dead) return; // muerto se queda muerto: solo revive con el botón Revivir
   pet.lifeMs = Math.min(LIFE_MAX_MS, pet.lifeMs + (gain * LIFE_MAX_MS) / 1000);
   log('pet', `comió +${gain}, vida ${petLife()}/1000`);
+  petSave();
+}
+function petRevive() {
+  Object.assign(pet, { dead: false, zombie: true, revivePending: false, lifeMs: (REVIVE_LIFE * LIFE_MAX_MS) / 1000 });
+  log('pet', `revive con vida ${petLife()}/1000`);
   petSave();
 }
 
@@ -318,11 +341,13 @@ $('keyform').onsubmit = (e) => {
 // ---------- Pantalla (render.c): mascota, aro de vida, barras y puntos ----------
 const SPR = { smile: 0, joy: 1, sparkle: 2, wink: 3, cool: 4, cry: 5, angry: 6, surprised: 7,
               confused: 8, love: 9, sleep: 10, hungry: 11, sick: 12, dizzy: 13, dead: 14 };
-const sprites = Array.from({ length: 15 }, (_, i) => {
+const loadSprites = (prefix) => Array.from({ length: 15 }, (_, i) => {
   const img = new Image();
-  img.src = `/sprites/${String(i).padStart(2, '0')}.png`;
+  img.src = `/sprites/${prefix}${String(i).padStart(2, '0')}.png`;
   return img;
 });
+const spriteSets = [loadSprites(''), loadSprites('z')]; // el segundo: después de revivir
+const spriteOf = (s) => spriteSets[s.zombie ? 1 : 0][s.sprite];
 const lcd = document.createElement('canvas');
 lcd.width = lcd.height = 240;
 const g = lcd.getContext('2d');
@@ -339,7 +364,7 @@ function drawScreen(s) {
   g.fillStyle = '#0b1020';
   g.fillRect(0, 0, 240, 240);
 
-  const img = sprites[s.sprite];
+  const img = spriteOf(s);
   if (img.complete && img.naturalWidth) g.drawImage(img, SPR_X + s.sway, SPR_Y + s.bounce);
 
   const ring = (from, to, color) => {
@@ -401,7 +426,7 @@ function idleSprite(life, t) {
 
 function buildScene() {
   const t = Date.now();
-  const s = { life: shownLife, sprite: SPR.smile, bounce: 0, sway: 0, dots: -1, bars: new Array(SCENE_BARS).fill(0),
+  const s = { life: shownLife, sprite: SPR.smile, zombie: pet.zombie, bounce: 0, sway: 0, dots: -1, bars: new Array(SCENE_BARS).fill(0),
               offline: !navigator.onLine, ringDim: !pet.dead && shownLife < 100 && Math.floor(t / 400) % 2 === 1 };
   switch (state) {
     case ST.LISTEN:
@@ -419,11 +444,14 @@ function buildScene() {
       s.bounce = Math.floor(t / 200) % 2 ? -4 : 0;
       break;
     case ST.FAIL:
-      s.sprite = failNoVoice ? SPR.angry : SPR.dizzy;
+      s.sprite = failNoVoice ? SPR.angry : pet.dead ? SPR.dead : SPR.dizzy;
       break;
     default:
       if (pet.dead) {
         s.sprite = SPR.dead;
+      } else if (petAsleep()) {
+        s.sprite = SPR.sleep;
+        s.bounce = Math.floor(t / 1600) % 2 ? 2 : 0; // respira despacio
       } else {
         s.sprite = idleSprite(shownLife, t);
         s.bounce = Math.floor(t / (shownLife < 300 ? 900 : 500)) % 2 ? 3 : 0;
@@ -443,15 +471,16 @@ function updateLed(life) {
     case ST.FAIL: return [255, 90, 0];
   }
   if (pet.dead) return [0, 0, 0];
+  if (petAsleep()) return [0, 0, breath / 10]; // azul muy tenue mientras duerme
   if (life < 100) return [Math.floor(t / 400) % 2 ? 255 : 0, 0, 0];
   if (life < 300) return [breath, 0, 0];
   if (life < 600) return [breath, (breath * 2) / 3, 0];
   return [0, breath, 0];
 }
 
-function gainFor(r, seconds) {
-  if (!r.delivered) return 0;
-  return Math.min(1000, r.transcribed ? r.words * GAIN_PER_WORD : Math.floor(seconds) * GAIN_PER_SECOND);
+// Un mensaje entregado vale lo mismo sea corto o largo; si se transcribió sin palabras, no cuenta.
+function gainFor(r) {
+  return !r.delivered || (r.transcribed && r.words === 0) ? 0 : GAIN_PER_MESSAGE;
 }
 
 function tick() {
@@ -499,16 +528,19 @@ function tick() {
       break;
     case ST.SEND:
       if (sendResult) {
-        const gain = gainFor(sendResult, recSeconds);
-        log('tama', `entregado=${+sendResult.delivered} transcrito=${+sendResult.transcribed} palabras=${sendResult.words} -> +${gain}`);
-        const revived = gain > 0 && pet.dead;
+        const gain = gainFor(sendResult);
+        // Muerto se queda muerto, salvo que antes se haya pulsado Revivir.
+        const revived = pet.dead && pet.revivePending && sendResult.transcribed && sendResult.words > 0;
+        log('tama', `entregado=${+sendResult.delivered} transcrito=${+sendResult.transcribed} palabras=${sendResult.words} revivir=${+revived} -> +${gain}`);
+        if (revived) petRevive();
+        const fed = gain > 0 && !pet.dead;
         petFeed(gain);
         failNoVoice = false;
-        play(gain <= 0 ? 'fail' : revived ? 'revive' : 'fed');
+        play(!fed ? 'fail' : revived ? 'revive' : 'fed');
         wasDead = pet.dead;
         lastLife = petLife();
         sendResult = null;
-        setState(gain > 0 ? ST.FED : ST.FAIL);
+        setState(fed ? ST.FED : ST.FAIL);
       }
       break;
     default:
@@ -532,7 +564,7 @@ function tick() {
   const life = petLife();
   if (state === ST.IDLE) {
     if (pet.dead && !wasDead) play('dead');
-    else if (!pet.dead && ((lastLife >= 300 && life < 300) || (lastLife >= 100 && life < 100))) play('hungry');
+    else if (!pet.dead && !petAsleep() && ((lastLife >= 300 && life < 300) || (lastLife >= 100 && life < 100))) play('hungry');
     wasDead = pet.dead;
     lastLife = life;
   }
@@ -540,22 +572,25 @@ function tick() {
   shownLife = shownLife < life ? shownLife + Math.min(25, life - shownLife) : life; // el aro sube de a poco
 
   const scene = buildScene();
-  const sig = JSON.stringify(scene) + sprites[scene.sprite].complete;
+  const sig = JSON.stringify(scene) + spriteOf(scene).complete;
   if (sig !== lastSceneSig) { drawScreen(scene); lastSceneSig = sig; screenChanged(); }
   updateStatus();
 }
 
 function updateStatus() {
   const life = petLife();
-  const mins = Math.ceil((life / 1000) * 60);
+  const hours = (life / 1000) * (LIFE_MAX_MS / 3600000);
+  const left = hours >= 1 ? `${Math.floor(hours)} h` : `${Math.max(1, Math.ceil(hours * 60))} min`;
   $('life').textContent = !power ? 'Apagado' : pet.dead ? 'Murió de hambre' : `${Math.ceil(life / 10)}% de vida`;
   $('note').textContent = !power ? 'Mientras está apagado, la vida sigue bajando.'
     : state === ST.LISTEN ? (rec.stream ? 'Escuchando… suelta para enviar.' : 'Esperando el permiso del micrófono…')
     : state === ST.SEND ? 'Enviando el audio…'
     : state === ST.FED ? '¡Comió!'
-    : state === ST.FAIL ? (failNoVoice ? 'No oyó ninguna voz.' : 'No se pudo alimentar.')
-    : pet.dead ? 'Envíale un audio para revivirlo.'
-    : `Le ${mins === 1 ? 'queda 1 minuto' : `quedan ${mins} minutos`} sin comer.`;
+    : state === ST.FAIL ? (failNoVoice ? 'No oyó ninguna voz.' : pet.dead ? 'Sigue muerto.' : 'No se pudo alimentar.')
+    : pet.dead ? (pet.revivePending ? 'Revivirá cuando reciba el próximo mensaje.' : 'Solo revive si pulsas Revivir y luego le envías un mensaje.')
+    : petAsleep() ? `Duerme hasta las ${WAKE_HOUR} am. Dormido no pierde vida.`
+    : `Baja 5% por hora; le quedan ${left} despierto sin comer.`;
+  $('revive').hidden = !pet.dead || pet.revivePending;
   $('pwr').textContent = power ? 'Apagar (PWR)' : 'Encender (PWR)';
   $('boot').classList.toggle('down', pressed && power);
 }
@@ -827,6 +862,8 @@ bootBtn.addEventListener('pointerup', () => setPressed(false));
 bootBtn.addEventListener('pointercancel', () => setPressed(false));
 bootBtn.addEventListener('contextmenu', (e) => e.preventDefault());
 $('pwr').addEventListener('click', togglePower);
+// En el dispositivo real este botón está en el home de la web; aquí vale solo para el virtual.
+$('revive').addEventListener('click', () => { pet.revivePending = true; petSave(); log('web', 'marcado para revivir con el próximo mensaje'); });
 const typing = () => document.activeElement?.tagName === 'INPUT';
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !typing()) { e.preventDefault(); if (!e.repeat) setPressed(true); }

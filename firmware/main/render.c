@@ -63,7 +63,7 @@ void render_band(const scene_t *s, int y0, int rows, uint16_t *out)
     for (int i = 0; i < SCENE_BARS; i++) {
         has_bars |= s->bars[i] != 0;
     }
-    const uint16_t *sprite = s_sprites ? s_sprites + (s->sprite % SPR_COUNT) * SPRITE_W * SPRITE_H : 0;
+    const uint16_t *sprite = s_sprites ? s_sprites + (s->sprite % (SPRITE_SETS * SPR_COUNT)) * SPRITE_W * SPRITE_H : 0;
 
     for (int y = y0; y < y0 + rows; y++) {
         int dy = y - CY;

@@ -1,5 +1,6 @@
 #include "net.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,6 +13,7 @@
 #include "esp_netif_sntp.h"
 #include "esp_wifi.h"
 #include "nvs.h"
+#include "pet.h"
 
 // Opcional: main/secrets.h con WIFI_SSID y WIFI_PASSWORD (si existen, mandan
 // sobre el Wi-Fi que la placa tenga guardado) y API_KEY (la clave que la web
@@ -147,6 +149,12 @@ feed_result_t net_send_audio(const esp_partition_t *part, size_t pcm_bytes)
     }
 
     esp_http_client_set_header(http, "Content-Type", "audio/wav");
+    // El estado de la mascota viaja con el audio; la web decide si revive.
+    char life[8];
+    snprintf(life, sizeof(life), "%d", pet_life());
+    esp_http_client_set_header(http, "X-Pet-Life", life);
+    esp_http_client_set_header(http, "X-Pet-Dead", pet_is_dead() ? "1" : "0");
+    esp_http_client_set_header(http, "X-Pet-Zombie", pet_is_zombie() ? "1" : "0");
 #ifdef API_KEY
     esp_http_client_set_header(http, "Authorization", "Bearer " API_KEY);
 #endif
@@ -181,6 +189,7 @@ feed_result_t net_send_audio(const esp_partition_t *part, size_t pcm_bytes)
     if (r.transcribed && w) {
         r.words = atoi(w + 8);
     }
+    r.revive = r.delivered && strstr(body, "\"revive\":true") != NULL;
 
 done:
     if (http) {
@@ -189,4 +198,34 @@ done:
     free(buf);
     free(body);
     return r;
+}
+
+bool net_report_state(void)
+{
+    if (!s_connected) {
+        return false;
+    }
+    char json[80];
+    int len = snprintf(json, sizeof(json), "{\"life\":%d,\"dead\":%s,\"zombie\":%s}", pet_life(),
+                       pet_is_dead() ? "true" : "false", pet_is_zombie() ? "true" : "false");
+
+    esp_http_client_config_t cfg = {
+        .url = PET_STATE_URL,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = 15000,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+    };
+    esp_http_client_handle_t http = esp_http_client_init(&cfg);
+    if (!http) {
+        return false;
+    }
+    esp_http_client_set_header(http, "Content-Type", "application/json");
+#ifdef API_KEY
+    esp_http_client_set_header(http, "Authorization", "Bearer " API_KEY);
+#endif
+    esp_http_client_set_post_field(http, json, len);
+    bool ok = esp_http_client_perform(http) == ESP_OK && esp_http_client_get_status_code(http) == 200;
+    ESP_LOGI(TAG, "estado %s -> %s", json, ok ? "recibido" : "no entregado");
+    esp_http_client_cleanup(http);
+    return ok;
 }

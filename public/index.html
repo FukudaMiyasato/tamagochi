@@ -16,6 +16,7 @@
             --pos: #4a90e2; --neg: #e5645f; --neu: #b5b1a8; }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; background: var(--bg); color: var(--ink);
          font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   main { max-width: 720px; margin: 0 auto; padding: 32px 20px 80px; }
@@ -24,6 +25,7 @@
   .pet canvas { width: 240px; height: 240px; border-radius: 50%; 
                 box-shadow: 0 0 0 6px var(--card), 0 0 0 7px var(--line); }
   .pet-life { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+  #revive { margin: 0; border-color: var(--accent); }
   .pet-link { color: var(--accent); font-size: 14px; }
   .pet-note { color: var(--muted); margin-top: -8px; text-align: center; }
 
@@ -78,6 +80,7 @@
     <canvas id="pet" width="240" height="240" role="img" aria-label="Tamagochi"></canvas>
     <div class="pet-life" id="pet-life"></div>
     <div class="pet-note" id="pet-note"></div>
+    <button id="revive" hidden>Revivir</button>
     <a class="pet-link" href="/tamagochi/">Abrir el tamagochi virtual en 3D</a>
   </section>
 
@@ -105,28 +108,25 @@
 <script>
 // ---------- Tamagochi: mismo dibujo y mismas reglas que el dispositivo ----------
 
-const LIFE_MS = 60 * 60 * 1000;   // el aro se vacía en una hora
-const GAIN_PER_WORD = 100;        // milésimas de vida por palabra entendida
-const GAIN_PER_SECOND = 30;       // si no se pudo transcribir, por segundo de audio
-
 // Expresiones, en el orden de la hoja de la mascota (public/sprites/NN.png).
 const SPR = { smile: 0, joy: 1, sparkle: 2, wink: 3, cool: 4, cry: 5, angry: 6, surprised: 7,
               confused: 8, love: 9, sleep: 10, hungry: 11, sick: 12, dizzy: 13, dead: 14 };
-const sprites = Array.from({ length: 15 }, (_, i) => {
+const loadSprites = (prefix) => Array.from({ length: 15 }, (_, i) => {
   const img = new Image();
-  img.src = `/sprites/${String(i).padStart(2, '0')}.png`;
+  img.src = `/sprites/${prefix}${String(i).padStart(2, '0')}.png`;
   return img;
 });
+const spriteSets = { normal: loadSprites(''), zombie: loadSprites('z') }; // zombie: después de revivir
 
 const canvas = document.getElementById('pet');
 const ctx = canvas.getContext('2d');
 const CX = 120, CY = 120, SPR_X = 36, SPR_Y = 40;
 
-function drawPet({ life, sprite, bounce = 0, sway = 0, dots = -1, ringDim = false }) {
+function drawPet({ life, sprite, zombie = false, bounce = 0, sway = 0, dots = -1, ringDim = false }) {
   ctx.fillStyle = '#0b1020';
   ctx.fillRect(0, 0, 240, 240);
 
-  const img = sprites[sprite];
+  const img = spriteSets[zombie ? 'zombie' : 'normal'][sprite];
   if (img.complete && img.naturalWidth) ctx.drawImage(img, SPR_X + sway, SPR_Y + bounce);
 
   // Aro de vida: lleno desde arriba, en sentido horario.
@@ -163,66 +163,83 @@ function idleSprite(life, t) {
   return t % 6000 < 500 ? SPR.wink : SPR.smile;
 }
 
-// Cuánta vida dio un audio (milésimas), con la misma regla del dispositivo.
-function gainOf(a) {
-  if (a.status === 'done') return Math.min(1000, (a.words || 0) * GAIN_PER_WORD);
-  if (a.status === 'error' && a.mime === 'audio/wav') {
-    return Math.min(1000, Math.floor((a.size - 44) / 32000) * GAIN_PER_SECOND);
-  }
-  return 0;
+// La vida la informa el dispositivo (GET /api/pet). Entre un informe y otro se
+// calcula aquí con sus mismas reglas: baja mientras está despierto y de noche duerme.
+let pet = null;
+const localHour = (ms, r) => new Date(ms + r.utc_offset_hours * 3600000).getUTCHours();
+const asleepAt = (ms, r) => { const h = localHour(ms, r); return h >= r.sleep_hour || h < r.wake_hour; };
+function awakeMs(from, to, r) {
+  if (to - from > 4 * 86400000) return Infinity;
+  let awake = 0;
+  for (let t = from; t < to; t += 60000) if (!asleepAt(t, r)) awake += Math.min(60000, to - t);
+  return awake;
 }
-
-// Reconstruye la vida actual repasando los audios en orden: cada uno suma, y
-// entre uno y otro la vida baja con el tiempo.
-function simulateLife(audios, now) {
-  let life = 0, last = null, fedOnce = false;
-  for (const a of [...audios].sort((x, y) => x.created_at.localeCompare(y.created_at))) {
-    const t = Date.parse(a.created_at);
-    if (last !== null) life = Math.max(0, life - ((t - last) / LIFE_MS) * 1000);
-    const gain = gainOf(a);
-    if (gain > 0) { life = Math.min(1000, life + gain); fedOnce = true; }
-    last = t;
-  }
-  if (last !== null) life = Math.max(0, life - ((now - last) / LIFE_MS) * 1000);
-  return { life, fedOnce };
+function petNow(now) {
+  if (!pet?.known) return null;
+  const r = pet.rules;
+  const lost = pet.dead ? 0 : (awakeMs(Date.parse(pet.life_at), now, r) / 3600000) * r.drain_per_hour;
+  const life = pet.dead ? 0 : Math.max(0, pet.life - lost);
+  return { life, dead: pet.dead || life <= 0, asleep: asleepAt(now, r), zombie: pet.zombie, revivePending: pet.revive_pending };
 }
 
 let audios = [];
 let happyUntil = 0;
+const reviveBtn = document.getElementById('revive');
+reviveBtn.onclick = async () => {
+  reviveBtn.disabled = true;
+  await fetch('/api/pet/revive', { method: 'POST' }).catch(() => {});
+  await refreshPet();
+  reviveBtn.disabled = false;
+};
+async function refreshPet() {
+  try {
+    const res = await fetch('/api/pet');
+    if (res.ok) pet = await res.json();
+  } catch { /* se reintenta en el próximo ciclo */ }
+}
 
 function tickPet() {
   const now = Date.now();
-  const { life, fedOnce } = simulateLife(audios, now);
+  const p = petNow(now);
+  const lifeEl = document.getElementById('pet-life'), noteEl = document.getElementById('pet-note');
+  if (!p) {
+    drawPet({ life: 0, sprite: SPR.sleep });
+    lifeEl.textContent = pet ? 'Sin datos del dispositivo' : '';
+    noteEl.textContent = pet ? 'Aparecerá cuando el tamagochi se conecte.' : '';
+    reviveBtn.hidden = true;
+    return;
+  }
+  const { life, dead } = p;
   const digesting = audios.some((a) => a.status === 'transcribing');
-  const dead = fedOnce && life <= 0;
-  const scene = { life, ringDim: !dead && fedOnce && life < 100 && Math.floor(now / 400) % 2 };
+  const scene = { life, zombie: p.zombie, ringDim: !dead && life < 100 && Math.floor(now / 400) % 2 };
 
   if (digesting) {
     // Pensando: se balancea de lado a lado y los puntos saltan en ola.
     scene.sprite = SPR.confused;
     scene.sway = Math.round(Math.sin(now / 190) * 5);
     scene.dots = Math.floor(now / 220) % 3;
+  } else if (dead) {
+    scene.sprite = SPR.dead;
   } else if (now < happyUntil) {
     scene.sprite = happyUntil - now > 2500 ? SPR.love : SPR.joy;
     scene.bounce = Math.floor(now / 200) % 2 ? -4 : 0;
-  } else if (dead) {
-    scene.sprite = SPR.dead;
-  } else if (!fedOnce) {
-    scene.sprite = SPR.hungry;
-    scene.bounce = Math.floor(now / 900) % 2 ? 3 : 0;
+  } else if (p.asleep) {
+    scene.sprite = SPR.sleep;
+    scene.bounce = Math.floor(now / 1600) % 2 ? 2 : 0;
   } else {
     scene.sprite = idleSprite(life, now);
     scene.bounce = Math.floor(now / (life < 300 ? 900 : 500)) % 2 ? 3 : 0;
   }
   drawPet(scene);
 
-  const pct = Math.ceil(life / 10);
-  const mins = Math.ceil((life / 1000) * 60);
-  document.getElementById('pet-life').textContent = dead ? 'Murió de hambre' : `${pct}% de vida`;
-  document.getElementById('pet-note').textContent =
-    dead ? 'Envíale un audio para revivirlo.'
-    : !fedOnce ? 'Todavía no ha comido. Se alimenta con audios.'
-    : `Le ${mins === 1 ? 'queda 1 minuto' : `quedan ${mins} minutos`} sin comer.`;
+  const hours = life / pet.rules.drain_per_hour;
+  const left = hours >= 1 ? `${Math.floor(hours)} h` : `${Math.max(1, Math.ceil(hours * 60))} min`;
+  lifeEl.textContent = dead ? 'Murió de hambre' : `${Math.ceil(life / 10)}% de vida`;
+  noteEl.textContent =
+    dead ? (p.revivePending ? 'Revivirá cuando reciba el próximo mensaje.' : 'Solo revive si lo autorizas aquí y luego le envías un mensaje.')
+    : p.asleep ? `Duerme hasta las ${pet.rules.wake_hour} am. Dormido no pierde vida.`
+    : `Baja 5% por hora; le quedan ${left} despierto sin comer.`;
+  reviveBtn.hidden = !dead || p.revivePending;
 }
 
 // ---------- Resumen: sentimiento y temas ----------
@@ -377,6 +394,7 @@ function createItem(a) {
 
 let firstLoad = true;
 async function refresh() {
+  refreshPet();
   let data;
   try {
     const res = await fetch('/api/audios');
@@ -389,9 +407,10 @@ async function refresh() {
   empty.textContent = 'Todavía no llegó ningún mensaje.';
   empty.hidden = data.length > 0;
 
-  // Si acaba de llegar comida nueva, se pone contento un momento.
-  const known = new Set(audios.filter((a) => gainOf(a) > 0).map((a) => a.id));
-  if (!firstLoad && data.some((a) => gainOf(a) > 0 && !known.has(a.id))) happyUntil = Date.now() + 4000;
+  // Si acaba de llegar un mensaje nuevo, se pone contento un momento.
+  const fed = (a) => a.status === 'done' && a.words > 0;
+  const known = new Set(audios.filter(fed).map((a) => a.id));
+  if (!firstLoad && data.some((a) => fed(a) && !known.has(a.id))) happyUntil = Date.now() + 4000;
   audios = data;
   firstLoad = false;
 
